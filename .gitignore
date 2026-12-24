@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Nuxt & Build outputs
+.nuxt/
+.output/
+dist/
+backend/dist/
+frontend/.nuxt/
+frontend/.output/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local SQLite database
+backend/data/*.sqlite
+backend/data/*.sqlite-shm
+backend/data/*.sqlite-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# AdGuard runtime state & config with password hash
+infra/adguard/work/
+infra/adguard/conf/AdGuardHome.yaml
+
+# FreeRADIUS generated certs/keys
+infra/freeradius/certs/*.pem
+infra/freeradius/certs/*.key
+infra/freeradius/certs/*.csr
+infra/freeradius/certs/*.srl
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,20 @@
+{
+  "name": "netmonitor-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev",
+    "generate": "nuxt generate",
+    "preview": "nuxt preview",
+    "postinstall": "nuxt prepare"
+  },
+  "dependencies": {
+    "@nuxtjs/tailwindcss": "^6.13.2",
+    "chart.js": "^4.4.8",
+    "lucide-vue-next": "^0.475.0",
+    "nuxt": "^3.16.2",
+    "vue": "^3.5.13",
+    "vue-chartjs": "^5.3.2"
+  }
+}

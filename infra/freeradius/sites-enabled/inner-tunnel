@@ -1,0 +1,56 @@
+# ==============================================================================
+# FreeRADIUS sites-enabled/inner-tunnel
+# KRUSIAL untuk Dynamic VLAN 802.1X di MikroTik RB3011:
+# Salin atribut reply dari SQL (radgroupreply/radreply) ke outer.session-state
+# agar Access-Accept terluar membawa Tunnel-Private-Group-Id & Mikrotik-Rate-Limit.
+# ==============================================================================
+
+server inner-tunnel {
+    listen {
+        ipaddr = 127.0.0.1
+        port = 18120
+        type = auth
+    }
+
+    authorize {
+        chap
+        mschap
+        eap {
+            ok = return
+        }
+        sql
+        pap
+    }
+
+    authenticate {
+        Auth-Type PAP {
+            pap
+        }
+        Auth-Type CHAP {
+            chap
+        }
+        Auth-Type MS-CHAP {
+            mschap
+        }
+        eap
+    }
+
+    post-auth {
+        sql
+
+        update outer.session-state {
+            &Tunnel-Type := &reply:Tunnel-Type
+            &Tunnel-Medium-Type := &reply:Tunnel-Medium-Type
+            &Tunnel-Private-Group-Id := &reply:Tunnel-Private-Group-Id
+            &Mikrotik-Rate-Limit := &reply:Mikrotik-Rate-Limit
+            &Mikrotik-Address-List := &reply:Mikrotik-Address-List
+            &Acct-Interim-Interval := &reply:Acct-Interim-Interval
+            &Session-Timeout := &reply:Session-Timeout
+            &Framed-IP-Address := &reply:Framed-IP-Address
+        }
+
+        Post-Auth-Type REJECT {
+            sql
+        }
+    }
+}

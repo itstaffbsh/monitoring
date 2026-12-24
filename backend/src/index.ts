@@ -1,0 +1,131 @@
+import { serve } from '@hono/node-server'
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import { logger } from 'hono/logger'
+import { env } from './config.js'
+import { closeDb, getDb } from './db/index.js'
+import { initSchema } from './db/schema.js'
+import { seedDatabase } from './db/seed.js'
+import { requireAuth } from './middleware/auth.js'
+import { authRoutes } from './routes/auth.js'
+import { dashboardRoutes } from './routes/dashboard.js'
+import { logRoutes } from './routes/logs.js'
+import { roleRoutes } from './routes/roles.js'
+import { settingsRoutes } from './routes/settings.js'
+import { userRoutes } from './routes/users.js'
+import { syncAdGuardQueryLogs } from './services/adguard.js'
+import { demoTrafficTick, sampleBandwidth } from './services/bandwidth.js'
+import type { AppVariables } from './types.js'
+
+const app = new Hono<{ Variables: AppVariables }>()
+
+app.use('*', logger())
+
+const allowedOrigins = env.corsOrigin
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean)
+
+app.use(
+  '/api/*',
+  cors({
+    origin: (origin) => {
+      if (!origin) return allowedOrigins[0] || '*'
+      if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) return origin
+      return allowedOrigins[0] || '*'
+    },
+    allowHeaders: ['Content-Type', 'Authorization'],
+    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    exposeHeaders: ['Content-Disposition'],
+  }),
+)
+
+app.onError((err, c) => {
+  console.error('[api-error]', err)
+  return c.json({ error: 'Terjadi kesalahan internal server.' }, 500)
+})
+
+app.get('/api/health', (c) => {
+  return c.json({
+    status: 'ok',
+    dbDriver: env.dbDriver,
+    demoMode: env.demoMode,
+    timestamp: new Date().toISOString(),
+  })
+})
+
+app.route('/api/auth', authRoutes)
+
+// Proteksi semua route monitoring & manajemen dengan JWT
+app.use('/api/dashboard/*', requireAuth)
+app.use('/api/roles', requireAuth)
+app.use('/api/roles/*', requireAuth)
+app.use('/api/users', requireAuth)
+app.use('/api/users/*', requireAuth)
+app.use('/api/logs/*', requireAuth)
+app.use('/api/settings', requireAuth)
+app.use('/api/settings/*', requireAuth)
+
+app.route('/api/dashboard', dashboardRoutes)
+app.route('/api/roles', roleRoutes)
+app.route('/api/users', userRoutes)
+app.route('/api/logs', logRoutes)
+app.route('/api/settings', settingsRoutes)
+
+async function main() {
+  const db = getDb()
+  await initSchema(db)
+  await seedDatabase(db)
+
+  let server: ReturnType<typeof serve> | null = null
+  const timers: NodeJS.Timeout[] = []
+
+  // Worker sinkronisasi AdGuard querylog periodik (hanya aktif saat mode produksi)
+  if (!env.demoMode) {
+    timers.push(
+      setInterval(() => {
+        syncAdGuardQueryLogs(db, 300).catch((err) => {
+          console.warn('[worker:adguard]', err instanceof Error ? err.message : err)
+        })
+      }, env.adguardSyncIntervalSec * 1000),
+    )
+  }
+
+  // Worker sampling bandwidth per 60 detik (di DEMO_MODE juga menaikkan counter simulasi)
+  timers.push(
+    setInterval(() => {
+      const task = env.demoMode ? demoTrafficTick(db) : sampleBandwidth(db)
+      task.catch((err) => {
+        console.warn('[worker:bandwidth]', err instanceof Error ? err.message : err)
+      })
+    }, 60_000),
+  )
+
+  server = serve(
+    {
+      fetch: app.fetch,
+      port: env.port,
+    },
+    (info) => {
+      console.log(
+        `[NetMonitor API] Running on http://localhost:${info.port} (DB=${env.dbDriver}, DEMO_MODE=${env.demoMode})`,
+      )
+    },
+  )
+
+  const shutdown = async () => {
+    console.log('\n[NetMonitor API] Shutting down...')
+    for (const t of timers) clearInterval(t)
+    server?.close()
+    await closeDb()
+    process.exit(0)
+  }
+
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
+}
+
+main().catch((err) => {
+  console.error('[startup-error]', err)
+  process.exit(1)
+})

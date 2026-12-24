@@ -1,0 +1,60 @@
+# ==============================================================================
+# FreeRADIUS mods-enabled/eap — PEAP / MSCHAPv2 & TTLS untuk 802.1X Dynamic VLAN
+# Catatan PENTING:
+#   `use_tunneled_reply = yes` dan `copy_request_to_tunnel = yes` WAJIB aktif
+#   supaya atribut Dynamic VLAN (Tunnel-Private-Group-Id) diteruskan ke MikroTik.
+# ==============================================================================
+
+eap {
+    default_eap_type = peap
+    timer_expire = 60
+    ignore_unknown_eap_types = no
+    cisco_accounting_username_bug = no
+    max_sessions = ${max_requests}
+
+    md5 {
+    }
+
+    tls-config tls-common {
+        private_key_password = whatever
+        private_key_file = ${certdir}/server.pem
+        certificate_file = ${certdir}/server.pem
+        ca_file = ${cadir}/ca.pem
+        dh_file = ${certdir}/dh
+        ca_path = ${cadir}
+        cipher_list = "DEFAULT"
+        tls_min_version = "1.2"
+        ecdh_curve = "prime256v1"
+        cache {
+            enable = no
+        }
+        verify {
+        }
+        ocsp {
+            enable = no
+        }
+    }
+
+    tls {
+        tls = tls-common
+    }
+
+    ttls {
+        tls = tls-common
+        default_eap_type = mschapv2
+        copy_request_to_tunnel = yes
+        use_tunneled_reply = yes
+        virtual_server = "inner-tunnel"
+    }
+
+    peap {
+        tls = tls-common
+        default_eap_type = mschapv2
+        copy_request_to_tunnel = yes
+        use_tunneled_reply = yes
+        virtual_server = "inner-tunnel"
+    }
+
+    mschapv2 {
+    }
+}

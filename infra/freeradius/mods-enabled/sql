@@ -1,0 +1,48 @@
+# ==============================================================================
+# FreeRADIUS mods-enabled/sql — PostgreSQL Driver
+# Terhubung ke container postgres:5432 database `radius`.
+# Sesuaikan `password` dengan POSTGRES_PASSWORD di .env.
+# ==============================================================================
+
+sql {
+    driver = "rlm_sql_postgresql"
+    dialect = "postgresql"
+
+    server = "postgres"
+    port = 5432
+    login = "radius"
+    password = "changeme"
+    radius_db = "radius"
+
+    acct_table1 = "radacct"
+    acct_table2 = "radacct"
+    postauth_table = "radpostauth"
+    authcheck_table = "radcheck"
+    groupcheck_table = "radgroupcheck"
+    authreply_table = "radreply"
+    groupreply_table = "radgroupreply"
+    usergroup_table = "radusergroup"
+
+    delete_stale_sessions = yes
+
+    # Wajib agar atribut Dynamic VLAN (radgroupreply) ikut terbaca
+    read_groups = yes
+    # Membaca daftar NAS tambahan dari tabel `nas` di PostgreSQL
+    read_clients = yes
+    client_table = "nas"
+
+    group_attribute = "SQL-Group"
+
+    pool {
+        start = ${thread[pool].start_servers}
+        min = ${thread[pool].min_spare_servers}
+        max = ${thread[pool].max_servers}
+        spare = ${thread[pool].max_spare_servers}
+        uses = 0
+        retry_delay = 30
+        lifetime = 0
+        idle_timeout = 60
+    }
+
+    $INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

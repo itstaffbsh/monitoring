@@ -1,0 +1,116 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: netmonitor-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-radius}
+      POSTGRES_USER: ${POSTGRES_USER:-radius}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      TZ: Asia/Jakarta
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radius} -d ${POSTGRES_DB:-radius}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - netmonitor
+
+  freeradius:
+    image: freeradius/freeradius-server:latest-alpine
+    container_name: netmonitor-freeradius
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+    environment:
+      TZ: Asia/Jakarta
+    volumes:
+      - ./infra/freeradius/clients.conf:/etc/raddb/clients.conf:ro
+      - ./infra/freeradius/mods-enabled/sql:/etc/raddb/mods-enabled/sql:ro
+      - ./infra/freeradius/mods-enabled/eap:/etc/raddb/mods-enabled/eap:ro
+      - ./infra/freeradius/sites-enabled/default:/etc/raddb/sites-enabled/default:ro
+      - ./infra/freeradius/sites-enabled/inner-tunnel:/etc/raddb/sites-enabled/inner-tunnel:ro
+      # Uncomment jika Anda menyediakan sertifikat TLS sendiri untuk EAP-PEAP/TTLS:
+      # - ./infra/freeradius/certs:/etc/raddb/certs:ro
+    networks:
+      - netmonitor
+
+  adguard:
+    image: adguard/adguardhome:latest
+    container_name: netmonitor-adguard
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "3001:3000/tcp" # Wizard setup awal AdGuard Home
+      - "8080:80/tcp"   # Web UI & REST API AdGuard Home
+    environment:
+      TZ: Asia/Jakarta
+    volumes:
+      - ./infra/adguard/work:/opt/adguardhome/work
+      - ./infra/adguard/conf:/opt/adguardhome/conf
+    networks:
+      - netmonitor
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: netmonitor-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-4000}:4000"
+    environment:
+      DB_DRIVER: postgres
+      DATABASE_URL: postgres://${POSTGRES_USER:-radius}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-radius}
+      PORT: "4000"
+      JWT_SECRET: ${JWT_SECRET:-change-this-to-a-long-random-secret-minimum-32-chars}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@company.local}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-Admin@NetMonitor2026!}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      ADGUARD_URL: ${ADGUARD_URL:-http://adguard:80}
+      ADGUARD_USERNAME: ${ADGUARD_USERNAME:-admin}
+      ADGUARD_PASSWORD: ${ADGUARD_PASSWORD:-changeme}
+      ADGUARD_SYNC_INTERVAL_SEC: ${ADGUARD_SYNC_INTERVAL_SEC:-30}
+      MIKROTIK_COA_ENABLED: ${MIKROTIK_COA_ENABLED:-false}
+      MIKROTIK_NAS_IP: ${MIKROTIK_NAS_IP:-10.71.32.1}
+      MIKROTIK_RADIUS_SECRET: ${MIKROTIK_RADIUS_SECRET:-ChangeMeRadiusSecret}
+      MIKROTIK_COA_PORT: ${MIKROTIK_COA_PORT:-3799}
+      TZ: Asia/Jakarta
+    networks:
+      - netmonitor
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://localhost:4000}
+    container_name: netmonitor-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+    environment:
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://localhost:4000}
+    networks:
+      - netmonitor
+
+volumes:
+  postgres_data:
+
+networks:
+  netmonitor:
+    driver: bridge

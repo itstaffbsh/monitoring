@@ -1,0 +1,69 @@
+# ==============================================================================
+# Template AdGuard Home Config — NetMonitor
+# Salin file ini menjadi infra/adguard/conf/AdGuardHome.yaml jika tidak ingin
+# melewati wizard setup di http://SERVER:3001.
+#
+# PENTING:
+#   - `anonymize_client_ip: false` WAJIB agar NetMonitor dapat memetakan IP
+#     sumber query DNS ke sesi user di FreeRADIUS (tabel radacct).
+#   - Ganti hash bcrypt password admin dengan hasil:
+#       htpasswd -nbBC 10 admin 'PasswordKuatAnda' | cut -d: -f2
+# ==============================================================================
+
+http:
+  pprof:
+    port: 6060
+    enabled: false
+  address: 0.0.0.0:80
+  session_ttl: 720h
+
+users:
+  - name: admin
+    password: "$2a$10$REPLACE_WITH_REAL_BCRYPT_PASSWORD_HASH"
+
+auth_attempts: 5
+block_auth_min: 15
+http_proxy: ""
+language: id
+theme: auto
+
+dns:
+  bind_hosts:
+    - 0.0.0.0
+  port: 53
+  anonymize_client_ip: false
+  ratelimit: 0
+  upstream_dns:
+    - https://dns.cloudflare.com/dns-query
+    - https://dns.google/dns-query
+  bootstrap_dns:
+    - 1.1.1.1
+    - 8.8.8.8
+  cache_size: 4194304
+  enable_dnssec: true
+
+querylog:
+  dir_path: ""
+  ignored: []
+  interval: 168h
+  size_memory: 1000
+  enabled: true
+  file_enabled: true
+
+statistics:
+  dir_path: ""
+  ignored: []
+  interval: 168h
+  enabled: true
+
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt
+    name: AdAway Default Blocklist
+    id: 2
+
+schema_version: 29

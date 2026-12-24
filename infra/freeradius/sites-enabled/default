@@ -1,0 +1,69 @@
+# ==============================================================================
+# FreeRADIUS sites-enabled/default
+# Mendukung:
+#   - 802.1X (EAP-PEAP / EAP-TTLS -> inner-tunnel)
+#   - Hotspot / PPP / DHCP (PAP / CHAP / MSCHAPv2)
+#   - Accounting -> radacct
+#   - Post-Auth Logging -> radpostauth
+# ==============================================================================
+
+server default {
+    listen {
+        type = auth
+        ipaddr = *
+        port = 1812
+    }
+
+    listen {
+        type = acct
+        ipaddr = *
+        port = 1813
+    }
+
+    authorize {
+        preprocess
+        chap
+        mschap
+        eap {
+            ok = return
+        }
+        sql
+        pap
+    }
+
+    authenticate {
+        Auth-Type PAP {
+            pap
+        }
+        Auth-Type CHAP {
+            chap
+        }
+        Auth-Type MS-CHAP {
+            mschap
+        }
+        eap
+    }
+
+    preacct {
+        preprocess
+        acct_unique
+    }
+
+    accounting {
+        sql
+    }
+
+    session {
+        sql
+    }
+
+    post-auth {
+        update {
+            &reply: += &session-state:
+        }
+        sql
+        Post-Auth-Type REJECT {
+            sql
+        }
+    }
+}
