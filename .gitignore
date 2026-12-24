@@ -39,3 +39,7 @@ infra/freeradius/certs/*.srl
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# Generated deployment files (may contain secrets / host-specific config)
+mikrotik/*-generated.rsc
+infra/netplan/*-generated.yaml

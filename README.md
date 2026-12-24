@@ -20,8 +20,12 @@ d:\monitoring
 │   └── adguard/              # Template AdGuardHome.yaml (anonymize_client_ip: false)
 ├── mikrotik/
 │   └── rb3011-ros7-setup.rsc # Skrip konfigurasi RB3011UiAS-RM RouterOS v7
+├── scripts/
+│   ├── setup-ubuntu-vbox.sh  # Auto-setup Ubuntu Server (VirtualBox Bridged Opsi A)
+│   └── apply-static-ip.sh    # Helper penerapan IP statis Netplan yang aman
 ├── docs/
-│   └── PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md  # Panduan implementasi lengkap
+│   ├── PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md  # Panduan implementasi lengkap
+│   └── PANDUAN-VIRTUALBOX-BRIDGED.md            # Panduan VirtualBox Opsi A (Bridged LAN)
 ├── docker-compose.yml
 └── .env.example
 ```
@@ -59,5 +63,6 @@ docker compose up -d --build
 ```
 
 Untuk panduan lengkap konfigurasi server Ubuntu, AdGuard Home, **MikroTik RB3011UiAS-RM RouterOS v7**, 802.1X Dynamic VLAN, Hotspot alternatif, dan troubleshooting, baca:
+- [docs/PANDUAN-VIRTUALBOX-BRIDGED.md](docs/PANDUAN-VIRTUALBOX-BRIDGED.md) *(deployment Ubuntu Server di VirtualBox — Opsi A Bridged LAN)*
 - [docs/PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md](docs/PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md)
 - [mikrotik/rb3011-ros7-setup.rsc](mikrotik/rb3011-ros7-setup.rsc)
