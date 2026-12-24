@@ -11,14 +11,15 @@ const STARTER_ROLES = [
     slug: 'mgmt',
     vlan_id: 10,
     vlan_name: 'VLAN10-MGMT',
-    subnet_cidr: '10.71.32.0/24',
+    subnet_cidr: '10.71.33.0/24',
     rate_limit_up: '100M',
     rate_limit_down: '200M',
     mikrotik_address_list: 'vlan-mgmt',
+    mikrotik_ip_pool: 'pool-vlan10',
     interim_interval: 60,
     session_timeout: 0,
     color: '#6366f1',
-    description: 'Akses penuh manajemen server, MikroTik, FreeRADIUS, dan AdGuard Home.',
+    description: 'Pool Hotspot 10.71.33.0/24 dengan akses penuh ke 10.71.32.0/24 (Server NetMonitor, MikroTik, AP, dan AdGuard Home).',
   },
   {
     name: 'BOD',
@@ -29,6 +30,7 @@ const STARTER_ROLES = [
     rate_limit_up: '100M',
     rate_limit_down: '200M',
     mikrotik_address_list: 'vlan-bod',
+    mikrotik_ip_pool: 'pool-vlan20',
     interim_interval: 60,
     session_timeout: 0,
     color: '#0ea5e9',
@@ -43,6 +45,7 @@ const STARTER_ROLES = [
     rate_limit_up: '5M',
     rate_limit_down: '15M',
     mikrotik_address_list: 'vlan-guest',
+    mikrotik_ip_pool: 'pool-vlan99',
     interim_interval: 60,
     session_timeout: 14400,
     color: '#f59e0b',
@@ -51,9 +54,9 @@ const STARTER_ROLES = [
 ]
 
 const DEMO_USERS = [
-  { full_name: 'Budi Santoso', email: 'budi.santoso@company.local', department: 'IT Management', roleSlug: 'mgmt', status: 'active' as const, ip: '10.71.32.21', mac: 'A4:5E:60:11:22:01', online: true, upMb: 1840, downMb: 8420 },
-  { full_name: 'Raka Pratama', email: 'raka.pratama@company.local', department: 'IT Security', roleSlug: 'mgmt', status: 'active' as const, ip: '10.71.32.22', mac: 'A4:5E:60:11:22:02', online: true, upMb: 1210, downMb: 5390 },
-  { full_name: 'Siti Rahmawati', email: 'siti.rahma@company.local', department: 'Network Ops', roleSlug: 'mgmt', status: 'active' as const, ip: '10.71.32.25', mac: 'A4:5E:60:11:22:05', online: true, upMb: 740, downMb: 4820 },
+  { full_name: 'Budi Santoso', email: 'budi.santoso@company.local', department: 'IT Management', roleSlug: 'mgmt', status: 'active' as const, ip: '10.71.33.21', mac: 'A4:5E:60:11:22:01', online: true, upMb: 1840, downMb: 8420 },
+  { full_name: 'Raka Pratama', email: 'raka.pratama@company.local', department: 'IT Security', roleSlug: 'mgmt', status: 'active' as const, ip: '10.71.33.22', mac: 'A4:5E:60:11:22:02', online: true, upMb: 1210, downMb: 5390 },
+  { full_name: 'Siti Rahmawati', email: 'siti.rahma@company.local', department: 'Network Ops', roleSlug: 'mgmt', status: 'active' as const, ip: '10.71.33.25', mac: 'A4:5E:60:11:22:05', online: true, upMb: 740, downMb: 4820 },
   { full_name: 'Andi Wijaya', email: 'andi.wijaya@company.local', department: 'BOD - CEO', roleSlug: 'bod', status: 'active' as const, ip: '10.50.22.11', mac: '3C:22:FB:22:01:11', online: true, upMb: 1420, downMb: 6940 },
   { full_name: 'Dewi Lestari', email: 'dewi.lestari@company.local', department: 'BOD - CFO', roleSlug: 'bod', status: 'active' as const, ip: '10.50.22.12', mac: 'D8:9E:F3:22:01:12', online: true, upMb: 560, downMb: 2130 },
   { full_name: 'Dimas Saputra', email: 'dimas.saputra@company.local', department: 'BOD - CTO', roleSlug: 'bod', status: 'active' as const, ip: '10.50.22.15', mac: '3C:22:FB:22:01:15', online: true, upMb: 2150, downMb: 6710 },
@@ -112,8 +115,8 @@ export async function seedDatabase(db: DbClient): Promise<void> {
       await insertReturningId(
         db,
         `INSERT INTO nm_roles
-          (name, slug, vlan_id, vlan_name, subnet_cidr, rate_limit_up, rate_limit_down, mikrotik_address_list, interim_interval, session_timeout, color, description, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)`,
+          (name, slug, vlan_id, vlan_name, subnet_cidr, rate_limit_up, rate_limit_down, mikrotik_address_list, mikrotik_ip_pool, interim_interval, session_timeout, color, description, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
         [
           r.name,
           r.slug,
@@ -123,6 +126,7 @@ export async function seedDatabase(db: DbClient): Promise<void> {
           r.rate_limit_up,
           r.rate_limit_down,
           r.mikrotik_address_list,
+          r.mikrotik_ip_pool,
           r.interim_interval,
           r.session_timeout,
           r.color,

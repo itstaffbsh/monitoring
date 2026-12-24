@@ -8,6 +8,7 @@ export interface RoleRow {
   rate_limit_up: string
   rate_limit_down: string
   mikrotik_address_list: string
+  mikrotik_ip_pool: string
   interim_interval: number
   session_timeout: number
   color: string

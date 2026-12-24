@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS nm_roles (
     rate_limit_up TEXT NOT NULL DEFAULT '',
     rate_limit_down TEXT NOT NULL DEFAULT '',
     mikrotik_address_list TEXT NOT NULL DEFAULT '',
+    mikrotik_ip_pool TEXT NOT NULL DEFAULT '',
     interim_interval INTEGER NOT NULL DEFAULT 60,
     session_timeout INTEGER NOT NULL DEFAULT 0,
     color TEXT NOT NULL DEFAULT '#6366f1',

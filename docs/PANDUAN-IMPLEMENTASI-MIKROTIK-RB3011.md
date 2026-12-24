@@ -9,51 +9,66 @@ Panduan ini membahas langkah implementasi lengkap dari nol hingga produksi untuk
 
 ---
 
-## 1. Arsitektur Sistem & Alur Kerja
+## 1. Arsitektur Sistem & Alur Kerja (1 Gerbang Hotspot + Dynamic Pool/Role)
 
 ```mermaid
 flowchart LR
-    C[Client PC / Laptop / HP] -->|802.1X / Hotspot Auth + Trafik| M[MikroTik RB3011UiAS-RM RouterOS v7]
+    C[Client PC / Laptop / HP] -->|LAN ether4-9 / 1 SSID Wi-Fi VLAN 50| M[MikroTik RB3011UiAS-RM RouterOS v7\nHotspot Terpadu: vlan50-access]
     M -->|Auth UDP 1812 / Acct UDP 1813| FR[FreeRADIUS 3.x]
     FR -->|SQL Read/Write| PG[(PostgreSQL: radius + nm_*)]
-    M -->|DNS Port 53 Forced Redirect| AG[AdGuard Home]
-    BE[NetMonitor Backend Hono] -->|Query/Kelola User, VLAN, radacct| PG
+    M -->|DNS Port 53 Forced Redirect| AG[AdGuard Home 10.71.32.10]
+    BE[NetMonitor Backend Hono] -->|Query/Kelola User, Role/Pool, radacct| PG
     BE -->|REST API Poll /control/querylog| AG
     BE -->|CoA Disconnect UDP 3799| M
     IT[Browser Tim IT] -->|HTTP :3000| FE[Nuxt 3 Dashboard]
     FE -->|REST API :4000| BE
 ```
 
-### Bagaimana Dashboard Mengetahui Siapa Mengakses Apa?
-1. User login menggunakan **email & password** melalui MikroTik RB3011 (802.1X atau Hotspot).
-2. FreeRADIUS memverifikasi ke tabel `radcheck`, lalu mengembalikan atribut `radgroupreply` sesuai Role user:
-   - `Tunnel-Type := VLAN`
-   - `Tunnel-Medium-Type := IEEE-802`
-   - `Tunnel-Private-Group-Id := <VLAN ID>` (mis. `10`, `20`, `99`)
+### Bagaimana Dashboard Menentukan Segmen/Pool & Melacak Aktivitas User?
+1. Semua perangkat user (kabel LAN `ether4`–`ether9` maupun **1 SSID Wi-Fi** di AP Enterprise) masuk ke **1 gerbang akses terisolasi `vlan50-access` (`172.16.50.0/24`)** tanpa akses internet sebelum login. **User tidak memilih VLAN sendiri.**
+2. User membuka browser → muncul halaman login Hotspot → memasukkan **email & password** yang didaftarkan di dashboard NetMonitor.
+3. FreeRADIUS memverifikasi ke tabel `radcheck`, lalu otomatis mengembalikan atribut `radgroupreply` sesuai Role user di dashboard:
+   - `Framed-Pool := <Nama IP Pool>` (mis. `pool-vlan10`, `pool-vlan20`, `pool-vlan99`) → MikroTik memberi IP 1:1 (`to-address`) sesuai segmen Role
+   - `Mikrotik-Address-List := <address-list>` (mis. `vlan-mgmt`, `vlan-bod`, `vlan-guest`) → firewall RB3011 menerapkan hak akses Role
    - `Mikrotik-Rate-Limit := <UP>/<DOWN>`
    - `Acct-Interim-Interval := 60` (update byte upload/download setiap 60 detik!)
-3. MikroTik mengirim **RADIUS Accounting (`Acct-Input-Octets`, `Acct-Output-Octets`, `Framed-IP-Address`)** ke tabel `radacct`.
-4. Semua query DNS client diarahkan ke **AdGuard Home (`10.71.32.10:53`)** *tanpa* NAT masquerade antar-VLAN.
-5. Backend NetMonitor mengambil `/control/querylog` dari AdGuard API setiap 30 detik dan **mengkorelasikan `client_ip` + waktu query ke sesi historis `radacct`** → sehingga setiap domain yang diakses atau diblokir langsung menempel ke profil user dan VLAN yang tepat.
+   - `Session-Timeout := <detik>` (opsional, mis. `14400` untuk Guest 4 jam)
+   - `Tunnel-Type`, `Tunnel-Medium-Type`, `Tunnel-Private-Group-Id` (tetap dikirim untuk kompatibilitas bila suatu saat memakai 802.1X)
+4. MikroTik mengirim **RADIUS Accounting (`Acct-Input-Octets`, `Acct-Output-Octets`, `Framed-IP-Address` = `to-address`)** ke tabel `radacct`.
+5. Semua query DNS client yang sudah login (`hotspot=auth`) diarahkan ke **AdGuard Home (`10.71.32.10:53`)** *tanpa* NAT masquerade antar-jaringan internal.
+6. Backend NetMonitor mengambil `/control/querylog` dari AdGuard API setiap 30 detik dan **mengkorelasikan `client_ip` (`to-address`) + waktu query ke sesi historis `radacct`** → sehingga setiap domain yang diakses atau diblokir langsung menempel ke profil user dan Role/VLAN yang tepat.
 
 ---
 
-## 2. Rencana Alamat IP & Topologi Port MikroTik RB3011UiAS-RM
+## 2. Rencana Alamat IP, Pool & Topologi Port MikroTik RB3011UiAS-RM
 
-### Skema VLAN Default
-| Role | Slug Group | VLAN ID | Subnet | Gateway RB3011 | Limit Up / Down |
-|---|---|---|---|---|---|
-| Management / IT | `mgmt` | `10` | `10.71.32.0/24` | `10.71.32.1` | `100M / 200M` |
-| BOD | `bod` | `20` | `10.50.22.0/24` | `10.50.22.1` | `100M / 200M` |
-| Guest / Tamu | `guest` | `99` | `192.168.22.0/24` | `192.168.22.1` | `5M / 15M` |
+### Skema Jaringan Infrastruktur & Gerbang Hotspot
+| Interface / Peran | VLAN ID | Subnet | Gateway RB3011 | Keterangan |
+|---|---|---|---|---|
+| `vlan10-mgmt` (Infra) | `10` | `10.71.32.0/24` | `10.71.32.1` | Server NetMonitor (`10.71.32.10` statik), AP Enterprise & Switch (`pool-infra`: `.50-.99`) |
+| `vlan50-access` (Hotspot) | `50` | `172.16.50.0/24` | `172.16.50.1` | Gerbang login tunggal semua client LAN (`ether4-9`) & Wi-Fi (`pool-access`: `.10-.250`) |
+| `ether10` (Darurat) | Off-Bridge | `192.168.88.0/24` | `192.168.88.1` | Port manajemen darurat saat setup `.rsc` |
 
-**IP Server Monitoring (Ubuntu Docker Host):** `10.71.32.10/24` (statik di VLAN 10 Mgmt, terhubung ke `ether3`).
+### Skema Role, Dynamic IP Pool (`Framed-Pool`) & Firewall Default
+| Role | Slug Group | VLAN Ref | Nama `Framed-Pool` | Range Pool (`to-address`) | Address-List | Limit Up / Down |
+|---|---|---|---|---|---|---|
+| Management / IT | `mgmt` | `10` | `pool-vlan10` | `10.71.33.10-10.71.33.240` (`10.71.33.0/24`) | `vlan-mgmt` | `100M / 200M` |
+| BOD | `bod` | `20` | `pool-vlan20` | `10.50.22.10-10.50.22.240` (`10.50.22.0/24`) | `vlan-bod` | `100M / 200M` |
+| Guest / Tamu | `guest` | `99` | `pool-vlan99` | `192.168.22.10-192.168.22.240` (`192.168.22.0/24`) | `vlan-guest` | `5M / 15M` |
+
+> **Mengapa `pool-vlan10` memakai `10.71.33.0/24`, bukan `10.71.32.0/24`?**
+> Agar IP dinamis user `Management / IT` yang login lewat Hotspot (`to-address`) tidak bentrok ARP dengan IP statik Server NetMonitor (`10.71.32.10`), Gateway (`10.71.32.1`), maupun AP Enterprise di `vlan10-mgmt`. Firewall RB3011 dan UFW Ubuntu secara khusus memberi akses penuh dari `10.71.33.0/24` ke `10.71.32.0/24`.
+
+**IP Server Monitoring (Ubuntu Docker Host):** `10.71.32.10/24` (statik di VLAN 10 Infra, terhubung ke `ether3`).
 
 ### Catatan Khusus Hardware RB3011UiAS-RM
 - RB3011 memiliki **2 switch chip QCA8337** terpisah (`ether1-ether5` dan `ether6-ether10`).
 - Jangan pernah memasukkan `ether10` ke bridge selama konfigurasi awal: gunakan `ether10` (`192.168.88.1/24`) sebagai **port darurat off-bridge** agar tidak terkunci saat `vlan-filtering=yes` diaktifkan.
-- Jika memakai Managed Switch / Access Point Enterprise (UniFi, Ruijie, Aruba, MikroTik cAP), hubungkan ke `ether2` sebagai **trunk** dengan tag VLAN `10,20,99`.
-- **FastTrack**: Karena trafik membutuhkan accounting FreeRADIUS & Queue per user/VLAN, jangan aktifkan FastTrack untuk trafik client VLAN ke WAN (biarkan rule default di skrip `.rsc`).
+- `horizon=1` diaktifkan pada `ether2` dan `ether4`–`ether9` untuk mencegah komunikasi Layer-2 langsung antar client sebelum/sesudah login.
+- **FastTrack**: Wajib dimatikan untuk memastikan Simple Queue (`Mikrotik-Rate-Limit`), accounting FreeRADIUS, dan firewall Hotspot berjalan akurat:
+  ```routeros
+  /ip/firewall/filter/disable [find action=fasttrack-connection]
+  ```
 
 ---
 
@@ -145,12 +160,16 @@ docker compose logs -f freeradius backend
 ```bash
 sudo ufw allow from 10.71.32.1 to any port 1812 proto udp      # RADIUS Auth dari RB3011
 sudo ufw allow from 10.71.32.1 to any port 1813 proto udp      # RADIUS Acct dari RB3011
-sudo ufw allow from 10.71.32.0/24 to any port 53               # DNS dari VLAN 10 Mgmt
-sudo ufw allow from 10.50.22.0/24 to any port 53               # DNS dari VLAN 20 BOD
-sudo ufw allow from 192.168.22.0/24 to any port 53             # DNS dari VLAN 99 Guest
-sudo ufw allow from 10.71.32.0/24 to any port 3000 proto tcp   # Dashboard Web (hanya VLAN Mgmt)
-sudo ufw allow from 10.71.32.0/24 to any port 4000 proto tcp   # API Backend (hanya VLAN Mgmt)
-sudo ufw allow from 10.71.32.0/24 to any port 8080 proto tcp   # AdGuard Web UI (hanya VLAN Mgmt)
+sudo ufw allow from 10.71.32.0/24 to any port 53               # DNS dari VLAN 10 Infra
+sudo ufw allow from 10.71.33.0/24 to any port 53               # DNS dari Pool Role MGMT (pool-vlan10)
+sudo ufw allow from 10.50.22.0/24 to any port 53               # DNS dari Pool Role BOD (pool-vlan20)
+sudo ufw allow from 192.168.22.0/24 to any port 53             # DNS dari Pool Role Guest (pool-vlan99)
+sudo ufw allow from 10.71.32.0/24 to any port 3000 proto tcp   # Dashboard Web (VLAN 10 Infra)
+sudo ufw allow from 10.71.33.0/24 to any port 3000 proto tcp   # Dashboard Web (Pool Role MGMT)
+sudo ufw allow from 10.71.32.0/24 to any port 4000 proto tcp   # API Backend (VLAN 10 Infra)
+sudo ufw allow from 10.71.33.0/24 to any port 4000 proto tcp   # API Backend (Pool Role MGMT)
+sudo ufw allow from 10.71.32.0/24 to any port 8080 proto tcp   # AdGuard Web UI (VLAN 10 Infra)
+sudo ufw allow from 10.71.33.0/24 to any port 8080 proto tcp   # AdGuard Web UI (Pool Role MGMT)
 sudo ufw enable
 ```
 
@@ -163,29 +182,44 @@ Skrip siap pakai tersedia di [`mikrotik/rb3011-ros7-setup.rsc`](../mikrotik/rb30
 ### Langkah Penerapan Aman
 1. Colokkan kabel laptop admin ke **`ether10`** (off-bridge).
 2. Buka WinBox → sambungkan via MAC Address atau IP default.
-3. Backup konfigurasi saat ini:
+3. Backup konfigurasi saat ini & matikan FastTrack bawaan pabrik (jika ada):
    ```routeros
    /system/backup/save name=sebelum-netmonitor
    /export file=sebelum-netmonitor
+   /ip/firewall/filter/disable [find action=fasttrack-connection]
    ```
-4. Buka file `mikrotik/rb3011-ros7-setup.rsc` dengan Notepad/VS Code, lalu ganti:
+4. Buka file `mikrotik/rb3011-ros7-setup.rsc` (atau `mikrotik/rb3011-ros7-generated.rsc` hasil `setup-ubuntu-vbox.sh`), lalu pastikan nilai berikut sudah sesuai:
    - `10.71.32.10` → IP server monitoring Anda
+   - `10.71.32.1` → IP gateway VLAN 10 Infra / NAS MikroTik
    - `ChangeMeRadiusSecret` → sama dengan `.env` dan `clients.conf`
    - `ether1` → interface WAN ISP Anda
-5. Upload file `.rsc` ke MikroTik atau jalankan per blok via **New Terminal** WinBox.
-6. Verifikasi port darurat `192.168.88.1` aktif **sebelum** menjalankan blok terakhir:
+5. Paste per blok melalui **New Terminal** WinBox (urutan 1 → 6), atau upload ke menu **Files** lalu jalankan `/import file-name=rb3011-ros7-generated.rsc verbose=yes`.
+6. Pastikan akses WinBox ke **`192.168.88.1`** (via `ether10`) sudah aktif **sebelum** menjalankan blok terakhir:
    ```routeros
    /interface/bridge set bridge-lan vlan-filtering=yes
    ```
 
-### Memilih Mode Login User: 802.1X Dynamic VLAN vs Hotspot
-- **Opsi A — IEEE 802.1X (Direkomendasikan untuk kantor & WiFi Enterprise):**
-  - Pada Access Point Enterprise (UniFi, Ruijie, Aruba, cAP), buat 1 SSID Kantor dengan security **WPA2/WPA3-Enterprise**, arahkan RADIUS ke `10.71.32.10:1812` & `1813`, aktifkan **Dynamic VLAN / RADIUS Assigned VLAN**.
-  - Pada port kabel RB3011 (`ether4`, `ether5`, dst.), `/interface/dot1x/server` sudah otomatis diaktifkan oleh skrip.
-  - Begitu user login pakai **email + password**, RB3011/AP langsung memasukkan perangkat tersebut ke VLAN sesuai Role!
-- **Opsi B — Hotspot Captive Portal (jika perangkat tidak mendukung 802.1X):**
-  - Uncomment blok bagian `# 7. OPSI B` di `rb3011-ros7-setup.rsc`.
-  - User akan diarahkan ke halaman login browser, lalu memasukkan email & password FreeRADIUS.
+### Konfigurasi Wi-Fi Access Point Enterprise (UniFi / Ruijie / Aruba / MikroTik cAP) di `ether2`
+Karena semua user masuk lewat **1 gerbang Hotspot (`vlan50-access`)** dan **data dashboard yang menentukan Role/Pool**, konfigurasi AP menjadi sangat sederhana dan tidak memerlukan 802.1X di HP/laptop user:
+1. Hubungkan port uplink AP (atau Managed Switch PoE) ke **`ether2`** RB3011.
+2. **IP Manajemen AP:** default di `.rsc` menggunakan **VLAN 10 untagged (`PVID 10`, DHCP `10.71.32.50-10.71.32.99`)**.
+   - Jika controller/AP Anda mewajibkan IP manajemen di **VLAN 10 tagged**, ubah `ether2` di `.rsc` menjadi `pvid=1` dan pada `vlan-ids=10` ubah menjadi `tagged=bridge-lan,ether2 untagged=ether3`.
+3. **Buat 1 SSID Wi-Fi saja** (mis. `Kantor-Net` — Open atau WPA2-PSK standar jika ingin enkripsi udara, **bukan** WPA-Enterprise):
+   - Arahkan SSID ke **VLAN ID `50` (tagged)**.
+   - **WAJIB aktifkan Client Isolation / L2 Isolation** agar antar perangkat HP/laptop tidak saling berkomunikasi di Layer-2.
+   - **Nonaktifkan DHCP server & NAT lokal di AP** (AP wajib mode Bridge/L2 saja agar IP dan login dikendalikan RB3011).
+4. **Jangan** membuat SSID lain yang mengarah ke VLAN 10/20/99 agar tidak ada celah bypass Hotspot.
+
+### Menambah Role / Dynamic Pool Baru di Masa Depan
+1. Di dashboard **Role & VLAN (`/roles`)**, tambah Role baru (mis. `Staff`, `VLAN 40`, `Subnet 10.50.40.0/24`, `MikroTik IP Pool = pool-vlan40`, `MikroTik Address-List = vlan-staff`, limit `20M/50M`).
+2. Di Terminal MikroTik RB3011, tambahkan pool & aturan firewall yang sesuai (template sudah ada di bagian 6 file `.rsc`):
+   ```routeros
+   /ip/pool add name=pool-vlan40 ranges=10.50.40.10-10.50.40.240
+   /ip/firewall/address-list add list=INTERNAL-NETS address=10.50.40.0/24 comment="Pool Role Staff"
+   /ip/firewall/filter add chain=forward in-interface=vlan50-access hotspot=auth src-address-list=vlan-staff dst-address-list=INTERNAL-NETS action=drop place-before=[find comment="BLOCK All Other Hotspot Traffic"]
+   /ip/firewall/filter add chain=forward in-interface=vlan50-access hotspot=auth src-address-list=vlan-staff out-interface-list=WAN action=accept place-before=[find comment="BLOCK All Other Hotspot Traffic"]
+   ```
+   *(User dengan Role `Staff` langsung otomatis mendapat IP dari `pool-vlan40` tanpa perlu mengubah port LAN atau SSID Wi-Fi.)*
 
 ---
 
@@ -203,9 +237,9 @@ Skrip siap pakai tersedia di [`mikrotik/rb3011-ros7-setup.rsc`](../mikrotik/rb30
 
 ## 6. Panduan Operasional Harian untuk Tim IT
 
-1. **Mengatur Role & VLAN (`/roles`)**
-   - Tambah/ubah Role (mis. `Engineering`, `VLAN 40`, limit `25M/50M`).
-   - Backend otomatis memperbarui tabel FreeRADIUS `radgroupreply`.
+1. **Mengatur Role, Dynamic Pool & VLAN (`/roles`)**
+   - Tambah/ubah Role (mis. `Staff`, `VLAN 40`, `MikroTik IP Pool = pool-vlan40`, `MikroTik Address-List = vlan-staff`, limit `20M/50M`).
+   - Backend otomatis memperbarui tabel FreeRADIUS `radgroupreply` (`Framed-Pool`, `Mikrotik-Address-List`, `Mikrotik-Rate-Limit`, `Acct-Interim-Interval`, `Tunnel-*`).
 2. **Menambahkan User (`/users`)**
    - Klik **Tambah User**, masukkan Nama, Email (sebagai username login), pilih Role/VLAN, dan pilih **Auto-generate password** atau ketik manual.
    - Akun langsung aktif di tabel `radcheck` dan `radusergroup`.
@@ -235,6 +269,21 @@ Hasil yang benar menampilkan **`Received Access-Accept`** beserta atribut:
 - `Tunnel-Medium-Type = IEEE-802`
 - `Tunnel-Private-Group-Id = "10"`
 - `Mikrotik-Rate-Limit = "100M/200M"`
+- `Mikrotik-Address-List = "vlan-mgmt"`
+- `Framed-Pool = "pool-vlan10"`
+
+### A2. Verifikasi Hotspot, Dynamic `to-address` & Address-List di MikroTik
+Setelah user login lewat browser di `vlan50-access`, jalankan di Terminal RouterOS v7:
+```routeros
+/ip/hotspot/active/print
+/ip/hotspot/host/print
+/ip/firewall/address-list/print where dynamic=yes
+/radius/monitor 0 once
+```
+Pastikan pada `/ip/hotspot/host/print`:
+- kolom `address` menunjukkan IP DHCP sementara (`172.16.50.x`),
+- kolom `to-address` berubah otomatis ke IP pool sesuai Role di dashboard (`10.71.33.x` untuk `mgmt`, `10.50.22.x` untuk `bod`, `192.168.22.x` untuk `guest`).
+Dan pada `/ip/firewall/address-list/print where dynamic=yes`, IP user masuk ke `vlan-mgmt`, `vlan-bod`, atau `vlan-guest` sesuai Role-nya.
 
 ### B. Debug FreeRADIUS Secara Langsung
 ```bash
@@ -257,6 +306,9 @@ docker exec -it netmonitor-postgres psql -U radius -d radius -c \
 ### D. Masalah Umum & Solusinya
 | Gejala | Penyebab Umum | Solusi |
 |---|---|---|
+| User berhasil login Hotspot tetapi **`to-address` masih `172.16.50.x`** (tidak sesuai pool Role) | `address-pool` pada `/ip/hotspot` atau `/ip/hotspot/user/profile` belum `none`, atau `Framed-Pool` belum diisi di dashboard | Set `address-pool=none` pada Hotspot server & user profile `default`, lalu pastikan nama `MikroTik IP Pool` di menu **Role & VLAN** sama persis dengan `/ip/pool` di RB3011. |
+| User berhasil login Hotspot tapi **tidak dapat internet** | `Mikrotik-Address-List` kosong / beda nama dengan rule firewall `forward`, atau rule `BLOCK All Other Hotspot Traffic` berada di atas rule `accept` | Cek `/ip/firewall/address-list/print where dynamic=yes` dan pastikan urutan rule `accept` tiap Role berada **di atas** rule `BLOCK All Other Hotspot Traffic`. |
+| Admin Role `MGMT` (`10.71.33.x`) tidak bisa membuka dashboard `:3000` / `:4000` / `:8080` | UFW di Ubuntu belum mengizinkan subnet `10.71.33.0/24` | Jalankan `sudo ufw allow from 10.71.33.0/24 to any port 3000,4000,8080 proto tcp` dan `sudo ufw allow from 10.71.33.0/24 to any port 53`. |
 | User bisa login 802.1X tapi **tidak pindah VLAN** | Atribut VLAN terjebak di `inner-tunnel` | Pastikan `use_tunneled_reply = yes` ada di `infra/freeradius/mods-enabled/eap` dan blok `update outer.session-state` ada di `sites-enabled/inner-tunnel`. |
 | Semua log AdGuard tertulis **IP router (`10.71.32.1`)**, bukan IP user | Ada rule `srcnat masquerade` yang ikut mengenai trafik antar-VLAN | Batasi `masquerade` hanya untuk `out-interface-list=WAN` (`ether1`). |
 | Log DNS user **kosong** di dashboard | `anonymize_client_ip` aktif di AdGuard, atau client memakai Private DNS (DoT/DoH) | Nonaktifkan `anonymize_client_ip`, aktifkan querylog, dan pastikan firewall RB3011 memblokir TCP 853 serta men-`dst-nat` port 53 ke `10.71.32.10`. |

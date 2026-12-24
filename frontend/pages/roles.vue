@@ -22,7 +22,7 @@
               <VlanBadge :vlan-id="r.vlan_id" :color="r.color" />
             </div>
             <p class="mt-0.5 font-mono-num text-xs text-slate-500">
-              slug: {{ r.slug }} • subnet: {{ r.subnet_cidr || '-' }}
+              slug: {{ r.slug }} • subnet: {{ r.subnet_cidr || '-' }} • pool: {{ r.mikrotik_ip_pool || '-' }}
             </p>
           </div>
           <div class="flex gap-1">
@@ -106,15 +106,25 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label class="label-text">Subnet CIDR</label>
-              <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="10.50.40.0/24" />
+          <div>
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label class="label-text">Subnet CIDR</label>
+                <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="10.50.40.0/24" />
+              </div>
+              <div>
+                <label class="label-text">MikroTik Address-List</label>
+                <input v-model="form.mikrotik_address_list" type="text" class="input-field font-mono-num" placeholder="vlan-eng" />
+              </div>
+              <div>
+                <label class="label-text">MikroTik IP Pool (Framed-Pool)</label>
+                <input v-model="form.mikrotik_ip_pool" type="text" class="input-field font-mono-num" placeholder="pool-vlan40" />
+              </div>
             </div>
-            <div>
-              <label class="label-text">MikroTik Address-List</label>
-              <input v-model="form.mikrotik_address_list" type="text" class="input-field font-mono-num" placeholder="vlan-eng" />
-            </div>
+            <p class="mt-1.5 text-[11px] text-slate-500">
+              Pada mode Hotspot terpadu, MikroTik memakai <code class="font-mono-num">Framed-Pool</code> +
+              <code class="font-mono-num">Mikrotik-Address-List</code> agar user otomatis ditempatkan ke subnet &amp; kebijakan firewall sesuai Role tanpa memilih VLAN sendiri.
+            </p>
           </div>
 
           <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -174,6 +184,7 @@ const form = reactive({
   rate_limit_up: '20M',
   rate_limit_down: '50M',
   mikrotik_address_list: '',
+  mikrotik_ip_pool: '',
   interim_interval: 60,
   session_timeout: 0,
   color: '#6366f1',
@@ -197,6 +208,7 @@ function openCreate() {
     rate_limit_up: '20M',
     rate_limit_down: '50M',
     mikrotik_address_list: 'vlan-new',
+    mikrotik_ip_pool: 'pool-vlan40',
     interim_interval: 60,
     session_timeout: 0,
     color: '#8b5cf6',
@@ -217,6 +229,7 @@ function openEdit(r: any) {
     rate_limit_up: r.rate_limit_up || '',
     rate_limit_down: r.rate_limit_down || '',
     mikrotik_address_list: r.mikrotik_address_list || '',
+    mikrotik_ip_pool: r.mikrotik_ip_pool || '',
     interim_interval: r.interim_interval || 60,
     session_timeout: r.session_timeout || 0,
     color: r.color || '#6366f1',

@@ -134,6 +134,7 @@ export async function initSchema(db: DbClient): Promise<void> {
       rate_limit_up TEXT NOT NULL DEFAULT '',
       rate_limit_down TEXT NOT NULL DEFAULT '',
       mikrotik_address_list TEXT NOT NULL DEFAULT '',
+      mikrotik_ip_pool TEXT NOT NULL DEFAULT '',
       interim_interval INTEGER NOT NULL DEFAULT 60,
       session_timeout INTEGER NOT NULL DEFAULT 0,
       color TEXT NOT NULL DEFAULT '#6366f1',
@@ -218,5 +219,56 @@ export async function initSchema(db: DbClient): Promise<void> {
 
   for (const stmt of statements) {
     await db.execRaw(stmt)
+  }
+
+  // Migrasi idempoten: tambahkan kolom mikrotik_ip_pool (Framed-Pool) untuk database lama
+  let hasIpPoolColumn = false
+  if (isPg) {
+    const col = await db.queryOne<{ column_name: string }>(
+      `SELECT column_name
+       FROM information_schema.columns
+       WHERE table_schema = current_schema()
+         AND table_name = 'nm_roles'
+         AND column_name = 'mikrotik_ip_pool'`,
+    )
+    hasIpPoolColumn = Boolean(col)
+  } else {
+    const cols = await db.query<{ name: string }>(`PRAGMA table_info(nm_roles)`)
+    hasIpPoolColumn = cols.some((c) => c.name === 'mikrotik_ip_pool')
+  }
+
+  if (!hasIpPoolColumn) {
+    if (isPg) {
+      await db.execRaw(`ALTER TABLE nm_roles ADD COLUMN IF NOT EXISTS mikrotik_ip_pool TEXT NOT NULL DEFAULT ''`)
+    } else {
+      await db.execRaw(`ALTER TABLE nm_roles ADD COLUMN mikrotik_ip_pool TEXT NOT NULL DEFAULT ''`)
+    }
+
+    const defaultPools: Array<{ slug: string; pool: string }> = [
+      { slug: 'mgmt', pool: 'pool-vlan10' },
+      { slug: 'bod', pool: 'pool-vlan20' },
+      { slug: 'guest', pool: 'pool-vlan99' },
+    ]
+
+    for (const item of defaultPools) {
+      const existingRole = await db.queryOne<{ id: number }>(
+        `SELECT id FROM nm_roles WHERE slug = $1 AND mikrotik_ip_pool = ''`,
+        [item.slug],
+      )
+      if (!existingRole) continue
+
+      await db.execute(
+        `UPDATE nm_roles SET mikrotik_ip_pool = $1 WHERE id = $2 AND mikrotik_ip_pool = ''`,
+        [item.pool, existingRole.id],
+      )
+      await db.execute(
+        `DELETE FROM radgroupreply WHERE groupname = $1 AND attribute = 'Framed-Pool'`,
+        [item.slug],
+      )
+      await db.execute(
+        `INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES ($1, 'Framed-Pool', ':=', $2)`,
+        [item.slug, item.pool],
+      )
+    }
   }
 }

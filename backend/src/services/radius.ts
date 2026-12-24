@@ -13,7 +13,7 @@ export interface RadiusAttribute {
 
 export function buildRoleRadiusAttributes(role: Pick<
   RoleRow,
-  'vlan_id' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'session_timeout'
+  'vlan_id' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'mikrotik_ip_pool' | 'session_timeout'
 >): RadiusAttribute[] {
   const attrs: RadiusAttribute[] = [
     { attribute: 'Tunnel-Type', op: ':=', value: 'VLAN' },
@@ -33,6 +33,11 @@ export function buildRoleRadiusAttributes(role: Pick<
     attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: addrList })
   }
 
+  const ipPool = (role.mikrotik_ip_pool || '').trim()
+  if (ipPool) {
+    attrs.push({ attribute: 'Framed-Pool', op: ':=', value: ipPool })
+  }
+
   if (role.session_timeout && role.session_timeout > 0) {
     attrs.push({ attribute: 'Session-Timeout', op: ':=', value: String(role.session_timeout) })
   }
@@ -44,7 +49,7 @@ export async function syncRoleToRadius(
   tx: DbClient,
   role: Pick<
     RoleRow,
-    'slug' | 'vlan_id' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'session_timeout'
+    'slug' | 'vlan_id' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'mikrotik_ip_pool' | 'session_timeout'
   >,
   previousSlug?: string,
 ): Promise<RadiusAttribute[]> {

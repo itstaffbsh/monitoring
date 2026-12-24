@@ -263,9 +263,10 @@ prompt_with_default SERVER_PREFIX "Prefix Subnet Server (CIDR)"        "24"     
 prompt_with_default GATEWAY_IP    "Gateway Jaringan (IP VLAN 10)"      "10.71.32.1"  is_valid_ipv4 "Masukkan alamat IPv4 gateway yang valid."
 prompt_with_default MIKROTIK_IP   "IP MikroTik RB3011 (NAS RADIUS)"    "$GATEWAY_IP" is_valid_ipv4 "Masukkan alamat IPv4 MikroTik yang valid."
 
-prompt_with_default MGMT_SUBNET   "Subnet VLAN 10 Management / IT"     "10.71.32.0/24"   is_valid_cidr "Masukkan format CIDR yang valid (contoh: 10.71.32.0/24)."
-prompt_with_default BOD_SUBNET    "Subnet VLAN 20 BOD"                 "10.50.22.0/24"   is_valid_cidr "Masukkan format CIDR yang valid (contoh: 10.50.22.0/24)."
-prompt_with_default GUEST_SUBNET  "Subnet VLAN 99 Guest / Tamu"        "192.168.22.0/24" is_valid_cidr "Masukkan format CIDR yang valid (contoh: 192.168.22.0/24)."
+prompt_with_default MGMT_SUBNET      "Subnet VLAN 10 Management / IT (Infra)"       "10.71.32.0/24"   is_valid_cidr "Masukkan format CIDR yang valid (contoh: 10.71.32.0/24)."
+prompt_with_default MGMT_POOL_SUBNET "Subnet Pool Hotspot Role MGMT (pool-vlan10)"  "10.71.33.0/24"   is_valid_cidr "Masukkan format CIDR yang valid (contoh: 10.71.33.0/24)."
+prompt_with_default BOD_SUBNET       "Subnet Pool Role BOD (pool-vlan20)"           "10.50.22.0/24"   is_valid_cidr "Masukkan format CIDR yang valid (contoh: 10.50.22.0/24)."
+prompt_with_default GUEST_SUBNET     "Subnet Pool Role Guest (pool-vlan99)"         "192.168.22.0/24" is_valid_cidr "Masukkan format CIDR yang valid (contoh: 192.168.22.0/24)."
 
 echo
 prompt_with_default DEFAULT_ADMIN_EMAIL "Email Admin Dashboard Awal" "admin@company.local" is_valid_nonempty_simple "Email tidak boleh kosong atau mengandung spasi / karakter $."
@@ -641,12 +642,16 @@ if [ "$SETUP_UFW" = "Y" ]; then
   ufw allow OpenSSH
   ufw allow from "$MIKROTIK_IP" to any port 1812 proto udp comment "RADIUS Auth RB3011"
   ufw allow from "$MIKROTIK_IP" to any port 1813 proto udp comment "RADIUS Acct RB3011"
-  ufw allow from "$MGMT_SUBNET" to any port 53 comment "AdGuard DNS VLAN 10 Mgmt"
-  ufw allow from "$BOD_SUBNET" to any port 53 comment "AdGuard DNS VLAN 20 BOD"
-  ufw allow from "$GUEST_SUBNET" to any port 53 comment "AdGuard DNS VLAN 99 Guest"
-  ufw allow from "$MGMT_SUBNET" to any port 3000 proto tcp comment "NetMonitor Web UI"
-  ufw allow from "$MGMT_SUBNET" to any port 4000 proto tcp comment "NetMonitor Backend API"
-  ufw allow from "$MGMT_SUBNET" to any port 8080 proto tcp comment "AdGuard Home Web UI"
+  ufw allow from "$MGMT_SUBNET" to any port 53 comment "AdGuard DNS VLAN 10 Infra"
+  ufw allow from "$MGMT_POOL_SUBNET" to any port 53 comment "AdGuard DNS Pool Role MGMT"
+  ufw allow from "$BOD_SUBNET" to any port 53 comment "AdGuard DNS Pool Role BOD"
+  ufw allow from "$GUEST_SUBNET" to any port 53 comment "AdGuard DNS Pool Role Guest"
+  ufw allow from "$MGMT_SUBNET" to any port 3000 proto tcp comment "NetMonitor Web UI (Infra)"
+  ufw allow from "$MGMT_POOL_SUBNET" to any port 3000 proto tcp comment "NetMonitor Web UI (Pool MGMT)"
+  ufw allow from "$MGMT_SUBNET" to any port 4000 proto tcp comment "NetMonitor Backend API (Infra)"
+  ufw allow from "$MGMT_POOL_SUBNET" to any port 4000 proto tcp comment "NetMonitor Backend API (Pool MGMT)"
+  ufw allow from "$MGMT_SUBNET" to any port 8080 proto tcp comment "AdGuard Home Web UI (Infra)"
+  ufw allow from "$MGMT_POOL_SUBNET" to any port 8080 proto tcp comment "AdGuard Home Web UI (Pool MGMT)"
   ufw allow from "$MGMT_SUBNET" to any port 3001 proto tcp comment "AdGuard Setup Wizard (hapus setelah selesai)"
 
   if [ -n "${SSH_CLIENT:-}" ]; then

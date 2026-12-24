@@ -19,6 +19,13 @@ const roleSchema = z.object({
   rate_limit_up: z.string().trim().max(20).optional().default(''),
   rate_limit_down: z.string().trim().max(20).optional().default(''),
   mikrotik_address_list: z.string().trim().max(60).optional().default(''),
+  mikrotik_ip_pool: z
+    .string()
+    .trim()
+    .max(60)
+    .regex(/^[a-zA-Z0-9._-]*$/, 'Nama IP Pool hanya boleh huruf, angka, titik, underscore, atau tanda hubung (-)')
+    .optional()
+    .default(''),
   interim_interval: z.coerce.number().int().min(30).max(3600).optional().default(60),
   session_timeout: z.coerce.number().int().min(0).max(604800).optional().default(0),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#6366f1'),
@@ -79,8 +86,8 @@ roleRoutes.post('/', async (c) => {
     const id = await insertReturningId(
       tx,
       `INSERT INTO nm_roles
-        (name, slug, vlan_id, vlan_name, subnet_cidr, rate_limit_up, rate_limit_down, mikrotik_address_list, interim_interval, session_timeout, color, description, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)`,
+        (name, slug, vlan_id, vlan_name, subnet_cidr, rate_limit_up, rate_limit_down, mikrotik_address_list, mikrotik_ip_pool, interim_interval, session_timeout, color, description, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)`,
       [
         d.name,
         d.slug,
@@ -90,6 +97,7 @@ roleRoutes.post('/', async (c) => {
         d.rate_limit_up,
         d.rate_limit_down,
         d.mikrotik_address_list,
+        d.mikrotik_ip_pool,
         d.interim_interval,
         d.session_timeout,
         d.color,
@@ -142,8 +150,9 @@ roleRoutes.put('/:id', async (c) => {
       `UPDATE nm_roles
        SET name = $1, slug = $2, vlan_id = $3, vlan_name = $4, subnet_cidr = $5,
            rate_limit_up = $6, rate_limit_down = $7, mikrotik_address_list = $8,
-           interim_interval = $9, session_timeout = $10, color = $11, description = $12, updated_at = $13
-       WHERE id = $14`,
+           mikrotik_ip_pool = $9, interim_interval = $10, session_timeout = $11,
+           color = $12, description = $13, updated_at = $14
+       WHERE id = $15`,
       [
         d.name,
         d.slug,
@@ -153,6 +162,7 @@ roleRoutes.put('/:id', async (c) => {
         d.rate_limit_up,
         d.rate_limit_down,
         d.mikrotik_address_list,
+        d.mikrotik_ip_pool,
         d.interim_interval,
         d.session_timeout,
         d.color,
