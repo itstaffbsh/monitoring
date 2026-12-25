@@ -45,7 +45,7 @@ roleRoutes.get('/', async (c) => {
       db.queryOne<{ cnt: number }>(
         `SELECT COUNT(*) AS cnt
          FROM radacct a
-         JOIN nm_users u ON u.email = a.username
+         JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
          WHERE u.role_id = $1 AND a.acctstoptime IS NULL`,
         [r.id],
       ),

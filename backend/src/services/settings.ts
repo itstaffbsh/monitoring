@@ -10,6 +10,11 @@ export interface RuntimeSettings {
   mikrotikNasIp: string
   mikrotikRadiusSecret: string
   mikrotikCoaPort: number
+  mikrotikApiEnabled: boolean
+  mikrotikApiUrl: string
+  mikrotikApiUsername: string
+  mikrotikApiPassword: string
+  mikrotikApiInsecureTls: boolean
 }
 
 const SETTING_DEFAULTS: Record<string, string> = {
@@ -21,6 +26,11 @@ const SETTING_DEFAULTS: Record<string, string> = {
   mikrotik_nas_ip: env.mikrotikNasIp,
   mikrotik_radius_secret: env.mikrotikRadiusSecret,
   mikrotik_coa_port: String(env.mikrotikCoaPort),
+  mikrotik_api_enabled: String(env.mikrotikApiEnabled),
+  mikrotik_api_url: env.mikrotikApiUrl,
+  mikrotik_api_username: env.mikrotikApiUsername,
+  mikrotik_api_password: env.mikrotikApiPassword,
+  mikrotik_api_insecure_tls: String(env.mikrotikApiInsecureTls),
 }
 
 export async function ensureDefaultSettings(db: DbClient): Promise<void> {
@@ -38,15 +48,22 @@ export async function ensureDefaultSettings(db: DbClient): Promise<void> {
 export async function getRuntimeSettings(db: DbClient): Promise<RuntimeSettings> {
   const rows = await db.query<{ key: string; value: string }>('SELECT key, value FROM nm_settings')
   const map = new Map<string, string>(rows.map((r) => [r.key, r.value]))
+  const mikrotikNasIp = map.get('mikrotik_nas_ip') || env.mikrotikNasIp
+  const rawApiUrl = (map.get('mikrotik_api_url') ?? env.mikrotikApiUrl).trim()
   return {
     adguardUrl: map.get('adguard_url') || env.adguardUrl,
     adguardUsername: map.get('adguard_username') || env.adguardUsername,
     adguardPassword: map.get('adguard_password') ?? env.adguardPassword,
     adguardSyncIntervalSec: Math.max(10, Number(map.get('adguard_sync_interval_sec') || env.adguardSyncIntervalSec)),
     mikrotikCoaEnabled: (map.get('mikrotik_coa_enabled') ?? String(env.mikrotikCoaEnabled)) === 'true',
-    mikrotikNasIp: map.get('mikrotik_nas_ip') || env.mikrotikNasIp,
+    mikrotikNasIp,
     mikrotikRadiusSecret: map.get('mikrotik_radius_secret') || env.mikrotikRadiusSecret,
     mikrotikCoaPort: Number(map.get('mikrotik_coa_port') || env.mikrotikCoaPort),
+    mikrotikApiEnabled: (map.get('mikrotik_api_enabled') ?? String(env.mikrotikApiEnabled)) === 'true',
+    mikrotikApiUrl: rawApiUrl || `http://${mikrotikNasIp}`,
+    mikrotikApiUsername: map.get('mikrotik_api_username') || env.mikrotikApiUsername,
+    mikrotikApiPassword: map.get('mikrotik_api_password') ?? env.mikrotikApiPassword,
+    mikrotikApiInsecureTls: (map.get('mikrotik_api_insecure_tls') ?? String(env.mikrotikApiInsecureTls)) !== 'false',
   }
 }
 

@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { getDb, insertReturningId } from '../db/index.js'
 import { generateSecurePassword } from '../services/crypto.js'
+import { lookupIpByMac, normalizeIp } from '../services/mikrotik.js'
 import { disconnectUserSessions, removeUserFromRadius, syncUserToRadius } from '../services/radius.js'
 import { rangeToCutoffIso, toNumber, type AppVariables, type RoleRow, type UserRow } from '../types.js'
 
@@ -260,21 +261,23 @@ userRoutes.get('/', async (c) => {
         `SELECT COALESCE(SUM(acctinputoctets), 0) AS up_bytes,
                 COALESCE(SUM(acctoutputoctets), 0) AS down_bytes,
                 MAX(acctupdatetime) AS last_seen
-         FROM radacct WHERE username = $1`,
+         FROM radacct WHERE LOWER(username) = LOWER($1)`,
         [u.email],
       ),
-      db.queryOne<{ cnt: number; framedip: string | null }>(
-        `SELECT COUNT(*) AS cnt, MAX(framedipaddress) AS framedip
-         FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
+      db.queryOne<{ cnt: number; framedip: string | null; mac: string | null }>(
+        `SELECT COUNT(*) AS cnt, MAX(framedipaddress) AS framedip, MAX(callingstationid) AS mac
+         FROM radacct WHERE LOWER(username) = LOWER($1) AND acctstoptime IS NULL`,
         [u.email],
       ),
       db.queryOne<{ total: number; blocked: number }>(
         `SELECT COUNT(*) AS total,
                 SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
-         FROM nm_dns_logs WHERE user_id = $1`,
-        [u.id],
+         FROM nm_dns_logs WHERE user_id = $1 OR LOWER(username) = LOWER($2)`,
+        [u.id, u.email],
       ),
     ])
+
+    const activeIp = normalizeIp(online?.framedip) || (await lookupIpByMac(db, online?.mac))
 
     users.push({
       id: u.id,
@@ -289,7 +292,7 @@ userRoutes.get('/', async (c) => {
       roleColor: u.role_color,
       status: u.status,
       staticIp: u.static_ip,
-      lastIp: online?.framedip || u.last_ip,
+      lastIp: activeIp || u.last_ip,
       mustResetPassword: u.must_reset_password === 1,
       passwordUpdatedAt: u.password_updated_at,
       notes: u.notes,
@@ -413,24 +416,24 @@ userRoutes.get('/:id/detail', async (c) => {
               COALESCE(SUM(acctoutputoctets), 0) AS down_bytes,
               COUNT(*) AS session_count
        FROM radacct
-       WHERE username = $1 AND (acctstarttime >= $2 OR acctstoptime IS NULL)`,
+       WHERE LOWER(username) = LOWER($1) AND (acctstarttime >= $2 OR acctstoptime IS NULL)`,
       [user.email, cutoff],
     ),
     db.queryOne<{ up_bytes: number; down_bytes: number }>(
       `SELECT COALESCE(SUM(acctinputoctets), 0) AS up_bytes,
               COALESCE(SUM(acctoutputoctets), 0) AS down_bytes
-       FROM radacct WHERE username = $1`,
+       FROM radacct WHERE LOWER(username) = LOWER($1)`,
       [user.email],
     ),
     db.queryOne<{ cnt: number; ip: string | null; mac: string | null }>(
       `SELECT COUNT(*) AS cnt, MAX(framedipaddress) AS ip, MAX(callingstationid) AS mac
-       FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
+       FROM radacct WHERE LOWER(username) = LOWER($1) AND acctstoptime IS NULL`,
       [user.email],
     ),
     db.queryOne<{ rx_bps: number; tx_bps: number; sampled_at: string }>(
       `SELECT rx_bps, tx_bps, sampled_at
        FROM nm_bandwidth_samples
-       WHERE username = $1
+       WHERE LOWER(username) = LOWER($1)
        ORDER BY sampled_at DESC
        LIMIT 1`,
       [user.email],
@@ -438,7 +441,7 @@ userRoutes.get('/:id/detail', async (c) => {
     db.query<{ sampled_at: string; rx_bps: number; tx_bps: number; total_upload_bytes: number; total_download_bytes: number }>(
       `SELECT sampled_at, rx_bps, tx_bps, total_upload_bytes, total_download_bytes
        FROM nm_bandwidth_samples
-       WHERE username = $1 AND sampled_at >= $2
+       WHERE LOWER(username) = LOWER($1) AND sampled_at >= $2
        ORDER BY sampled_at ASC`,
       [user.email, cutoff],
     ),
@@ -447,7 +450,7 @@ userRoutes.get('/:id/detail', async (c) => {
               acctstoptime, acctsessiontime, acctinputoctets, acctoutputoctets,
               callingstationid, framedipaddress, acctterminatecause
        FROM radacct
-       WHERE username = $1
+       WHERE LOWER(username) = LOWER($1)
        ORDER BY acctstarttime DESC
        LIMIT 30`,
       [user.email],
@@ -456,37 +459,39 @@ userRoutes.get('/:id/detail', async (c) => {
       `SELECT COUNT(*) AS total,
               SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
        FROM nm_dns_logs
-       WHERE user_id = $1 AND queried_at >= $2`,
-      [user.id, cutoff],
+       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3`,
+      [user.id, user.email, cutoff],
     ),
     db.query(
       `SELECT id, queried_at, client_ip, domain, query_type, status, reason, rule, elapsed_ms
        FROM nm_dns_logs
-       WHERE user_id = $1 AND queried_at >= $2
+       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3
        ORDER BY queried_at DESC
        LIMIT 80`,
-      [user.id, cutoff],
+      [user.id, user.email, cutoff],
     ),
     db.query<{ domain: string; hits: number; blocked_hits: number }>(
       `SELECT domain, COUNT(*) AS hits,
               SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked_hits
        FROM nm_dns_logs
-       WHERE user_id = $1 AND queried_at >= $2 AND status = 'allowed'
+       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3 AND status = 'allowed'
        GROUP BY domain
        ORDER BY hits DESC
        LIMIT 10`,
-      [user.id, cutoff],
+      [user.id, user.email, cutoff],
     ),
     db.query<{ domain: string; hits: number; rule: string }>(
       `SELECT domain, COUNT(*) AS hits, MAX(rule) AS rule
        FROM nm_dns_logs
-       WHERE user_id = $1 AND queried_at >= $2 AND status = 'blocked'
+       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3 AND status = 'blocked'
        GROUP BY domain
        ORDER BY hits DESC
        LIMIT 10`,
-      [user.id, cutoff],
+      [user.id, user.email, cutoff],
     ),
   ])
+
+  const resolvedIp = normalizeIp(onlineRow?.ip) || (await lookupIpByMac(db, onlineRow?.mac))
 
   return c.json({
     range,
@@ -506,7 +511,7 @@ userRoutes.get('/:id/detail', async (c) => {
       rateLimitDown: user.rate_limit_down,
       subnetCidr: user.subnet_cidr,
       staticIp: user.static_ip,
-      lastIp: onlineRow?.ip || user.last_ip,
+      lastIp: resolvedIp || user.last_ip,
       lastMac: onlineRow?.mac || null,
       online: toNumber(onlineRow?.cnt, 0) > 0,
       mustResetPassword: user.must_reset_password === 1,
@@ -707,20 +712,73 @@ userRoutes.post('/:id/reset-password', async (c) => {
   })
 })
 
+const disconnectSchema = z.object({
+  suspendUser: z.boolean().optional().default(false),
+  forceLocalClose: z.boolean().optional().default(false),
+  reason: z.string().trim().max(80).optional(),
+})
+
 userRoutes.post('/:id/disconnect', async (c) => {
   const id = Number(c.req.param('id'))
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'ID user tidak valid' }, 400)
 
+  const rawBody = await c.req.json().catch(() => ({}))
+  const parsed = disconnectSchema.safeParse(rawBody || {})
+  const opts = parsed.success ? parsed.data : { suspendUser: false, forceLocalClose: false, reason: undefined }
+
   const db = getDb()
-  const user = await db.queryOne<UserRow>('SELECT * FROM nm_users WHERE id = $1', [id])
+  const user = await db.queryOne<UserRow & { role_slug: string }>(
+    `SELECT u.*, r.slug AS role_slug
+     FROM nm_users u
+     JOIN nm_roles r ON r.id = u.role_id
+     WHERE u.id = $1`,
+    [id],
+  )
   if (!user) return c.json({ error: 'User tidak ditemukan.' }, 404)
 
-  const coaResult = await disconnectUserSessions(db, user.email, 'Admin-Disconnect')
+  let didSuspend = false
+  if (opts.suspendUser && user.status !== 'suspended') {
+    const now = new Date().toISOString()
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `UPDATE nm_users SET status = 'suspended', updated_at = $1 WHERE id = $2`,
+        [now, id],
+      )
+      await syncUserToRadius(tx, {
+        email: user.email,
+        roleSlug: user.role_slug,
+        status: 'suspended',
+        staticIp: user.static_ip,
+      })
+    })
+    didSuspend = true
+  }
+
+  const coaResult = await disconnectUserSessions(
+    db,
+    user.email,
+    opts.reason || (opts.suspendUser ? 'Admin-Suspend' : 'Admin-Disconnect'),
+    { forceLocalClose: opts.forceLocalClose },
+  )
+
+  const suspended = didSuspend || user.status === 'suspended'
+  let message: string
+  if (coaResult.disconnected) {
+    message = `Sesi "${user.email}" berhasil diputus di MikroTik (${coaResult.closedCount}/${coaResult.activeCount} sesi ditutup di DB${coaResult.flushedConnections > 0 ? `, ${coaResult.flushedConnections} koneksi di-flush` : ''})${suspended ? ' dan akun berstatus Suspended.' : '.'}`
+  } else if (coaResult.activeCount === 0 && coaResult.apiAttempted === 0) {
+    message = suspended
+      ? `Akun "${user.email}" telah di-suspend, tidak ada sesi aktif di radacct.`
+      : `User "${user.email}" tidak memiliki sesi aktif di radacct.`
+  } else if (opts.forceLocalClose && coaResult.closedCount > 0) {
+    message = `Catatan sesi "${user.email}" ditutup di DB lokal saja (${coaResult.closedCount}/${coaResult.activeCount}). Sesi di MikroTik BELUM terkonfirmasi putus.`
+  } else {
+    message = `GAGAL memastikan sesi "${user.email}" putus di MikroTik${didSuspend ? ' (akun sudah di-suspend di FreeRADIUS)' : ''}. Periksa konfigurasi CoA / REST API di menu Pengaturan.`
+  }
+
   return c.json({
+    disconnected: coaResult.disconnected,
+    suspended,
     coaResult,
-    message:
-      coaResult.activeCount === 0
-        ? `User "${user.email}" tidak memiliki sesi aktif.`
-        : `Sesi aktif diproses: ${coaResult.closedCount}/${coaResult.activeCount} sesi diputus.`,
+    message,
   })
 })

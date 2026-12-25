@@ -215,6 +215,16 @@ export async function initSchema(db: DbClient): Promise<void> {
       value TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL
     )`,
+
+    `CREATE TABLE IF NOT EXISTS nm_dhcp_leases (
+      mac_address TEXT PRIMARY KEY,
+      ip_address TEXT NOT NULL,
+      hostname TEXT NOT NULL DEFAULT '',
+      server_name TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'mikrotik',
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS nm_dhcp_leases_ip_idx ON nm_dhcp_leases (ip_address)`,
   ]
 
   for (const stmt of statements) {

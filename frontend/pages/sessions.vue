@@ -41,7 +41,23 @@
                 <VlanBadge :label="s.roleName" :vlan-id="s.vlanId" :color="s.roleColor" />
               </td>
               <td class="px-4 py-3 font-mono-num text-xs text-slate-600">
-                <p>{{ s.framedIp }}</p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span>{{ s.framedIp }}</span>
+                  <span
+                    v-if="s.ipSource === 'dhcp'"
+                    class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700"
+                    title="IP dipetakan dari DHCP/ARP MikroTik berdasarkan MAC"
+                  >
+                    DHCP
+                  </span>
+                  <span
+                    v-else-if="s.framedIp === '-'"
+                    class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700"
+                    title="Aktifkan MikroTik REST API atau DHCP lease-script di Pengaturan"
+                  >
+                    IP belum terpetakan
+                  </span>
+                </div>
                 <p class="text-[11px] text-slate-400">{{ s.macAddress }}</p>
               </td>
               <td class="px-4 py-3 font-mono-num text-xs text-slate-500">
@@ -79,6 +95,13 @@
         </table>
       </div>
     </div>
+
+    <DisconnectModal
+      :open="showDisconnect"
+      :target="disconnectTarget"
+      @close="showDisconnect = false"
+      @done="loadSessions"
+    />
   </div>
 </template>
 
@@ -90,6 +113,8 @@ const { formatBytes, formatBps, formatDuration } = useFormat()
 
 const sessions = ref<any[]>([])
 const loading = ref(false)
+const showDisconnect = ref(false)
+const disconnectTarget = ref<any>(null)
 
 async function loadSessions() {
   loading.value = true
@@ -101,11 +126,16 @@ async function loadSessions() {
   }
 }
 
-async function disconnect(s: any) {
-  if (!confirm(`Putuskan sesi aktif "${s.username}" (${s.framedIp}) via RADIUS CoA?`)) return
-  const res = await request(`/api/users/${s.userId}/disconnect`, { method: 'POST' })
-  alert(res.message)
-  await loadSessions()
+function disconnect(s: any) {
+  disconnectTarget.value = {
+    userId: s.userId,
+    fullName: s.fullName,
+    username: s.username,
+    framedIp: s.framedIp,
+    macAddress: s.macAddress,
+    nasPort: s.nasPort,
+  }
+  showDisconnect.value = true
 }
 
 let timer: ReturnType<typeof setInterval> | null = null

@@ -3,6 +3,13 @@ import dgram from 'node:dgram'
 import { env } from '../config.js'
 import type { DbClient } from '../db/index.js'
 import type { RadAcctRow, RoleRow } from '../types.js'
+import {
+  forceDisconnectOnMikrotikApi,
+  lookupIpByMac,
+  lookupMacByIp,
+  normalizeIp,
+  normalizeMac,
+} from './mikrotik.js'
 import { getRuntimeSettings } from './settings.js'
 
 export interface RadiusAttribute {
@@ -166,10 +173,122 @@ function encodeIpAttr(type: number, ip: string): Buffer | null {
   return encodeAttr(type, Buffer.from(parts))
 }
 
+const ERROR_CAUSE_LABELS: Record<number, string> = {
+  401: 'Unsupported Attribute',
+  402: 'Missing Attribute',
+  403: 'NAS Identification Mismatch',
+  404: 'Invalid Request',
+  405: 'Unsupported Service',
+  406: 'Unsupported Extension',
+  407: 'Invalid Attribute Value',
+  501: 'Administratively Prohibited',
+  502: 'Request Not Routable',
+  503: 'Session Context Not Found',
+  504: 'Session Context Not Removable',
+  505: 'Other Proxy Processing Error',
+  506: 'Resources Unavailable',
+}
+
+function parseRadiusAttributes(msg: Buffer): { errorCause?: number; replyMessage?: string } {
+  let offset = 20
+  let errorCause: number | undefined
+  let replyMessage: string | undefined
+
+  while (offset + 2 <= msg.length) {
+    const type = msg[offset]!
+    const len = msg[offset + 1]!
+    if (len < 2 || offset + len > msg.length) break
+    const val = msg.subarray(offset + 2, offset + len)
+    if (type === 101 && val.length === 4) {
+      errorCause = val.readUInt32BE(0)
+    } else if (type === 18 && val.length > 0) {
+      replyMessage = val.toString('utf8')
+    }
+    offset += len
+  }
+
+  return { errorCause, replyMessage }
+}
+
+export interface CoaDisconnectPacketParams {
+  nasIp: string
+  secret: string
+  username: string
+  acctSessionId?: string | null
+  framedIp?: string | null
+  callingStationId?: string | null
+  includeMessageAuthenticator?: boolean
+  identifier?: number
+}
+
+export function buildCoaDisconnectPacket(params: CoaDisconnectPacketParams): Buffer {
+  const attrs: Buffer[] = [encodeAttr(1, Buffer.from(params.username, 'utf8'))] // User-Name (1)
+
+  const normNasIp = normalizeIp(params.nasIp)
+  if (normNasIp) {
+    const nasAttr = encodeIpAttr(4, normNasIp) // NAS-IP-Address (4)
+    if (nasAttr) attrs.push(nasAttr)
+  }
+
+  const normFramedIp = normalizeIp(params.framedIp)
+  if (normFramedIp) {
+    const ipAttr = encodeIpAttr(8, normFramedIp) // Framed-IP-Address (8)
+    if (ipAttr) attrs.push(ipAttr)
+  }
+
+  const calling = params.callingStationId?.trim()
+  if (calling && calling !== '-') {
+    attrs.push(encodeAttr(31, Buffer.from(calling, 'utf8'))) // Calling-Station-Id (31)
+  }
+
+  const sessionId = params.acctSessionId?.trim()
+  if (sessionId) {
+    attrs.push(encodeAttr(44, Buffer.from(sessionId, 'utf8'))) // Acct-Session-Id (44)
+  }
+
+  const includeMsgAuth = params.includeMessageAuthenticator !== false
+  let msgAuthValueOffset = -1
+  if (includeMsgAuth) {
+    msgAuthValueOffset = 20 + attrs.reduce((sum, b) => sum + b.length, 0) + 2
+    attrs.push(encodeAttr(80, Buffer.alloc(16, 0))) // Message-Authenticator (80)
+  }
+
+  const attrsBuf = Buffer.concat(attrs)
+  const packetLen = 20 + attrsBuf.length
+  const packet = Buffer.alloc(packetLen)
+  const identifier = params.identifier ?? crypto.randomInt(0, 256)
+
+  packet[0] = 40 // Disconnect-Request
+  packet[1] = identifier & 0xff
+  packet.writeUInt16BE(packetLen, 2)
+  // Header Request Authenticator sementara 16 byte nol untuk RFC 5176 Section 3.4
+  packet.fill(0, 4, 20)
+  attrsBuf.copy(packet, 20)
+
+  const secretBuf = Buffer.from(params.secret, 'utf8')
+
+  // Langkah 1 (RFC 5176 Section 3.4): hitung HMAC-MD5 Message-Authenticator sebelum Request Authenticator
+  if (includeMsgAuth && msgAuthValueOffset >= 20) {
+    const msgAuth = crypto.createHmac('md5', secretBuf).update(packet).digest()
+    msgAuth.copy(packet, msgAuthValueOffset)
+  }
+
+  // Langkah 2: Request Authenticator = MD5(Code + ID + Length + 16 zero octets + Attributes + Secret)
+  const authenticator = crypto
+    .createHash('md5')
+    .update(packet)
+    .update(secretBuf)
+    .digest()
+  authenticator.copy(packet, 4)
+
+  return packet
+}
+
 export interface CoaResult {
   sent: boolean
   ack: boolean
   code?: number
+  errorCause?: number
   message: string
 }
 
@@ -180,39 +299,11 @@ export async function sendCoaDisconnect(params: {
   username: string
   acctSessionId?: string | null
   framedIp?: string | null
+  callingStationId?: string | null
+  includeMessageAuthenticator?: boolean
   timeoutMs?: number
 }): Promise<CoaResult> {
-  const attrs: Buffer[] = [encodeAttr(1, Buffer.from(params.username, 'utf8'))] // User-Name (1)
-
-  if (params.framedIp) {
-    const ipAttr = encodeIpAttr(8, params.framedIp) // Framed-IP-Address (8)
-    if (ipAttr) attrs.push(ipAttr)
-  }
-
-  if (params.acctSessionId) {
-    attrs.push(encodeAttr(44, Buffer.from(params.acctSessionId, 'utf8'))) // Acct-Session-Id (44)
-  }
-
-  const attrsBuf = Buffer.concat(attrs)
-  const packetLen = 20 + attrsBuf.length
-  const packet = Buffer.alloc(packetLen)
-  const identifier = crypto.randomInt(0, 256)
-
-  packet[0] = 40 // Disconnect-Request
-  packet[1] = identifier
-  packet.writeUInt16BE(packetLen, 2)
-  // Request Authenticator = MD5(Code + ID + Length + 16 zero octets + Attributes + Secret)
-  packet.fill(0, 4, 20)
-  attrsBuf.copy(packet, 20)
-
-  const secretBuf = Buffer.from(params.secret, 'utf8')
-  const authenticator = crypto
-    .createHash('md5')
-    .update(packet)
-    .update(secretBuf)
-    .digest()
-  authenticator.copy(packet, 4)
-
+  const packet = buildCoaDisconnectPacket(params)
   const timeoutMs = params.timeoutMs ?? 2500
 
   return new Promise<CoaResult>((resolve) => {
@@ -256,7 +347,21 @@ export async function sendCoaDisconnect(params: {
       if (code === 41) {
         finish({ sent: true, ack: true, code, message: 'Disconnect-ACK diterima dari MikroTik' })
       } else if (code === 42) {
-        finish({ sent: true, ack: false, code, message: 'Disconnect-NAK: sesi tidak ditemukan di MikroTik' })
+        const { errorCause, replyMessage } = parseRadiusAttributes(msg)
+        const causeLabel = errorCause !== undefined
+          ? (ERROR_CAUSE_LABELS[errorCause] ? `${errorCause} (${ERROR_CAUSE_LABELS[errorCause]})` : String(errorCause))
+          : null
+        const details = [
+          causeLabel ? `Error-Cause=${causeLabel}` : null,
+          replyMessage ? replyMessage : null,
+        ].filter(Boolean).join(' - ')
+        finish({
+          sent: true,
+          ack: false,
+          code,
+          errorCause,
+          message: `Disconnect-NAK dari MikroTik${details ? `: ${details}` : ': sesi tidak ditemukan di router'}`,
+        })
       } else {
         finish({ sent: true, ack: false, code, message: `Balasan CoA code tidak dikenal: ${code}` })
       }
@@ -278,69 +383,202 @@ export async function disconnectUserSessions(
   db: DbClient,
   email: string,
   reason = 'Admin-Reset',
+  options?: { forceLocalClose?: boolean },
 ): Promise<{
   activeCount: number
   closedCount: number
+  disconnected: boolean
   coaAttempted: number
   coaAckCount: number
+  apiAttempted: number
+  apiDisconnectedCount: number
+  flushedConnections: number
   messages: string[]
+  warnings: string[]
 }> {
   const settings = await getRuntimeSettings(db)
-  const sessions = await db.query<RadAcctRow>(
-    `SELECT * FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
-    [email.trim().toLowerCase()],
-  )
+  const normalizedEmail = email.trim().toLowerCase()
+  const [sessions, userRow] = await Promise.all([
+    db.query<RadAcctRow>(
+      `SELECT * FROM radacct WHERE LOWER(username) = LOWER($1) AND acctstoptime IS NULL`,
+      [normalizedEmail],
+    ),
+    db.queryOne<{ last_ip: string | null; static_ip: string | null }>(
+      `SELECT last_ip, static_ip FROM nm_users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+      [normalizedEmail],
+    ),
+  ])
 
-  if (sessions.length === 0) {
-    return { activeCount: 0, closedCount: 0, coaAttempted: 0, coaAckCount: 0, messages: [] }
-  }
+  const shouldSendCoa = settings.mikrotikCoaEnabled && !env.demoMode
+  const shouldCallApi = settings.mikrotikApiEnabled && !env.demoMode
 
   let coaAttempted = 0
   let coaAckCount = 0
+  let apiAttempted = 0
+  let apiDisconnectedCount = 0
+  let flushedConnections = 0
   let closedCount = 0
+  let confirmedStaleCount = 0
   const messages: string[] = []
-  const now = new Date().toISOString()
+  const warnings: string[] = []
+
+  if (!shouldSendCoa && !shouldCallApi && !env.demoMode) {
+    warnings.push(
+      'RADIUS CoA dan MikroTik REST API sama-sama nonaktif. Sesi di router TIDAK diputus. Aktifkan di menu Pengaturan.',
+    )
+  }
+
+  // Kumpulkan MAC/IP/port kandidat untuk pemutusan via MikroTik REST API
+  const macSet = new Set<string>()
+  const ipSet = new Set<string>()
+  const portSet = new Set<string>()
 
   for (const s of sessions) {
-    const shouldSendCoa = settings.mikrotikCoaEnabled && !env.demoMode
-    let closeLocal = env.demoMode || !shouldSendCoa
+    const mac = normalizeMac(s.callingstationid)
+    if (mac) macSet.add(mac)
+    const framedIp = normalizeIp(s.framedipaddress)
+    if (framedIp) ipSet.add(framedIp)
+    if (s.nasportid && s.nasportid !== '-') portSet.add(s.nasportid)
+  }
+
+  const userLastIp = normalizeIp(userRow?.last_ip)
+  const userStaticIp = normalizeIp(userRow?.static_ip)
+  if (userLastIp) {
+    ipSet.add(userLastIp)
+    const mac = await lookupMacByIp(db, userLastIp)
+    if (mac) macSet.add(mac)
+  }
+  if (userStaticIp) {
+    ipSet.add(userStaticIp)
+    const mac = await lookupMacByIp(db, userStaticIp)
+    if (mac) macSet.add(mac)
+  }
+  for (const mac of Array.from(macSet)) {
+    const ip = await lookupIpByMac(db, mac)
+    if (ip) ipSet.add(ip)
+  }
+
+  // Jalankan CoA per sesi aktif terlebih dahulu
+  const sessionResults: Array<{ session: RadAcctRow; ack: boolean; errorCause?: number }> = []
+  for (const s of sessions) {
+    let ack = false
+    let errorCause: number | undefined
 
     if (shouldSendCoa) {
+      const rawNasIp = normalizeIp(s.nasipaddress)
+      const targetNasIp =
+        rawNasIp && rawNasIp !== '127.0.0.1'
+          ? rawNasIp
+          : normalizeIp(settings.mikrotikNasIp) || settings.mikrotikNasIp
+      const framedIp = normalizeIp(s.framedipaddress)
+      const callingStationId = s.callingstationid && s.callingstationid !== '-' ? s.callingstationid : null
+
       coaAttempted++
-      const res = await sendCoaDisconnect({
-        nasIp: s.nasipaddress || settings.mikrotikNasIp,
+      let res = await sendCoaDisconnect({
+        nasIp: targetNasIp,
         secret: settings.mikrotikRadiusSecret,
         port: settings.mikrotikCoaPort,
-        username: email,
+        username: s.username || email,
         acctSessionId: s.acctsessionid,
-        framedIp: s.framedipaddress,
+        framedIp,
+        callingStationId,
       })
       messages.push(res.message)
+
+      if (res.code === 42 && callingStationId) {
+        // Retry 1x tanpa Calling-Station-Id (format MAC / match attribute bisa berbeda di RouterOS)
+        coaAttempted++
+        res = await sendCoaDisconnect({
+          nasIp: targetNasIp,
+          secret: settings.mikrotikRadiusSecret,
+          port: settings.mikrotikCoaPort,
+          username: s.username || email,
+          acctSessionId: s.acctsessionid,
+          framedIp,
+          callingStationId: null,
+        })
+        messages.push(`Retry CoA (tanpa Calling-Station-Id): ${res.message}`)
+      }
+
       if (res.ack) {
+        ack = true
         coaAckCount++
-        closeLocal = true
       } else {
-        // Tutup record lokal tetap boleh dilakukan pada Admin-Reset jika NAK (sesi stale)
-        if (res.code === 42) closeLocal = true
+        errorCause = res.errorCause
+        if (!res.sent || res.code === undefined) {
+          warnings.push(`CoA ke ${targetNasIp}:${settings.mikrotikCoaPort} tidak mendapat ACK: ${res.message}`)
+        }
       }
     } else if (env.demoMode) {
+      ack = true
       messages.push(`[DEMO] Sesi ${s.acctsessionid} diputus secara simulasi`)
     }
+
+    sessionResults.push({ session: s, ack, errorCause })
+  }
+
+  // Jalankan pemutusan paksa via MikroTik REST API (bahkan bila radacct sudah kosong/stale)
+  let apiCleanZero = false
+  if (shouldCallApi) {
+    apiAttempted = 1
+    const apiRes = await forceDisconnectOnMikrotikApi(db, {
+      username: email,
+      macAddresses: Array.from(macSet),
+      ipAddresses: Array.from(ipSet),
+      nasPorts: Array.from(portSet),
+    })
+    apiDisconnectedCount = apiRes.disconnectedDot1x + apiRes.disconnectedHotspot
+    flushedConnections = apiRes.flushedConnections
+    messages.push(...apiRes.messages)
+    if (apiRes.error) {
+      warnings.push(`MikroTik REST API sebagian gagal: ${apiRes.error}`)
+    } else if (apiDisconnectedCount === 0) {
+      apiCleanZero = true
+      messages.push('REST API: tidak ada sesi aktif 802.1X/Hotspot tersisa di RB3011.')
+    }
+  }
+
+  const now = new Date().toISOString()
+  for (const item of sessionResults) {
+    const confirmedStale = apiCleanZero && item.errorCause === 503
+    if (confirmedStale) confirmedStaleCount++
+
+    const closeLocal =
+      env.demoMode ||
+      item.ack ||
+      apiDisconnectedCount > 0 ||
+      confirmedStale ||
+      Boolean(options?.forceLocalClose)
 
     if (closeLocal) {
       await db.execute(
         `UPDATE radacct SET acctstoptime = $1, acctupdatetime = $1, acctterminatecause = $2 WHERE radacctid = $3`,
-        [now, reason, s.radacctid],
+        [now, reason, item.session.radacctid],
       )
       closedCount++
     }
   }
 
+  if (options?.forceLocalClose && !env.demoMode && coaAckCount === 0 && apiDisconnectedCount === 0 && sessions.length > 0) {
+    warnings.push('Catatan sesi ditutup secara paksa di DB lokal saja; perangkat mungkin masih aktif di MikroTik.')
+  }
+
+  const disconnected =
+    env.demoMode ||
+    coaAckCount > 0 ||
+    apiDisconnectedCount > 0 ||
+    (sessions.length > 0 && confirmedStaleCount === sessions.length)
+
   return {
     activeCount: sessions.length,
     closedCount,
+    disconnected,
     coaAttempted,
     coaAckCount,
+    apiAttempted,
+    apiDisconnectedCount,
+    flushedConnections,
     messages,
+    warnings,
   }
 }

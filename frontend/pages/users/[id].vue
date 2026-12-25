@@ -42,9 +42,9 @@
             <KeyRound class="h-3.5 w-3.5" />
             Reset Password
           </button>
-          <button v-if="user.online" class="btn-secondary text-xs text-amber-700" @click="disconnectNow">
+          <button v-if="user.online || user.status === 'active'" class="btn-secondary text-xs text-amber-700" @click="disconnectNow">
             <WifiOff class="h-3.5 w-3.5" />
-            Disconnect CoA
+            {{ user.online ? 'Putus & Blokir' : 'Putus Sesi Router' }}
           </button>
           <button
             :class="user.status === 'active' ? 'btn-danger text-xs' : 'btn-primary text-xs'"
@@ -154,6 +154,10 @@
         </div>
 
         <div v-if="activeTab === 'dns'" class="flex items-center gap-2">
+          <button class="btn-secondary px-3 py-1 text-xs" :disabled="syncingDns" @click="syncAdguardNow">
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': syncingDns }" />
+            {{ syncingDns ? 'Sinkron...' : 'Sync AdGuard' }}
+          </button>
           <select v-model="dnsStatusFilter" class="input-field w-32 py-1 text-xs">
             <option value="">Semua Status</option>
             <option value="allowed">Allowed</option>
@@ -238,6 +242,13 @@
       @close="showReset = false"
       @reset-done="loadDetail"
     />
+
+    <DisconnectModal
+      :open="showDisconnect"
+      :target="disconnectTarget"
+      @close="showDisconnect = false"
+      @done="loadDetail"
+    />
   </div>
 </template>
 
@@ -250,6 +261,7 @@ import {
   Download,
   Globe,
   KeyRound,
+  RefreshCw,
   WifiOff,
 } from 'lucide-vue-next'
 
@@ -269,6 +281,20 @@ const topBlocked = ref<any[]>([])
 const activeTab = ref<'dns' | 'sessions'>('dns')
 const dnsStatusFilter = ref('')
 const showReset = ref(false)
+const showDisconnect = ref(false)
+const syncingDns = ref(false)
+
+const disconnectTarget = computed(() => {
+  if (!user.value) return null
+  return {
+    userId: user.value.id,
+    fullName: user.value.fullName,
+    username: user.value.email,
+    framedIp: user.value.lastIp || '-',
+    macAddress: user.value.lastMac || '-',
+    nasPort: sessions.value[0]?.nasportid || '-',
+  }
+})
 
 const filteredDns = computed(() => {
   if (!dnsStatusFilter.value) return recentDns.value
@@ -286,6 +312,18 @@ async function loadDetail() {
   topBlocked.value = res.topBlocked || []
 }
 
+async function syncAdguardNow() {
+  syncingDns.value = true
+  try {
+    await request('/api/logs/dns/sync', { method: 'POST' })
+    await loadDetail()
+  } catch (err: any) {
+    alert(err.message)
+  } finally {
+    syncingDns.value = false
+  }
+}
+
 async function toggleSuspend() {
   if (!user.value) return
   const nextStatus = user.value.status === 'active' ? 'suspended' : 'active'
@@ -297,11 +335,9 @@ async function toggleSuspend() {
   await loadDetail()
 }
 
-async function disconnectNow() {
+function disconnectNow() {
   if (!user.value) return
-  if (!confirm(`Putuskan semua sesi aktif "${user.value.email}" di MikroTik?`)) return
-  await request(`/api/users/${user.value.id}/disconnect`, { method: 'POST' })
-  await loadDetail()
+  showDisconnect.value = true
 }
 
 async function exportUserDnsCsv() {

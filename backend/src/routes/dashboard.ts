@@ -1,7 +1,9 @@
 import { Hono } from 'hono'
 import { env } from '../config.js'
 import { getDb } from '../db/index.js'
-import { getAdGuardStatus } from '../services/adguard.js'
+import { getAdGuardStatus, getAdGuardSyncState } from '../services/adguard.js'
+import { lookupIpByMac, normalizeIp } from '../services/mikrotik.js'
+import { getRuntimeSettings } from '../services/settings.js'
 import { rangeToCutoffIso, toNumber, type AppVariables } from '../types.js'
 
 export const dashboardRoutes = new Hono<{ Variables: AppVariables }>()
@@ -19,6 +21,7 @@ dashboardRoutes.get('/overview', async (c) => {
     dnsStats,
     latestBw,
     adguardStatus,
+    settings,
   ] = await Promise.all([
     db.queryOne<{ total: number; active: number }>(
       `SELECT COUNT(*) AS total,
@@ -34,9 +37,10 @@ dashboardRoutes.get('/overview', async (c) => {
        WHERE acctstarttime >= $1 OR acctstoptime IS NULL`,
       [cutoff],
     ),
-    db.queryOne<{ total: number; blocked: number }>(
+    db.queryOne<{ total: number; blocked: number; unmapped: number }>(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked,
+              SUM(CASE WHEN user_id IS NULL THEN 1 ELSE 0 END) AS unmapped
        FROM nm_dns_logs
        WHERE queried_at >= $1`,
       [cutoff],
@@ -51,10 +55,12 @@ dashboardRoutes.get('/overview', async (c) => {
        ) latest ON latest.acctuniqueid = s.acctuniqueid AND latest.max_ts = s.sampled_at`,
     ),
     env.demoMode
-      ? Promise.resolve({ connected: true, url: 'demo://adguard', version: 'v0.107 (Demo)', protectionEnabled: true, running: true })
+      ? Promise.resolve({ connected: true, url: 'demo://adguard', version: 'v0.107 (Demo)', protectionEnabled: true, running: true, error: undefined })
       : getAdGuardStatus(db),
+    getRuntimeSettings(db),
   ])
 
+  const syncState = getAdGuardSyncState()
   const currentUploadBps = latestBw.reduce((sum, r) => sum + toNumber(r.rx_bps, 0), 0)
   const currentDownloadBps = latestBw.reduce((sum, r) => sum + toNumber(r.tx_bps, 0), 0)
 
@@ -70,8 +76,13 @@ dashboardRoutes.get('/overview', async (c) => {
     currentDownloadBps,
     totalDnsQueries: toNumber(dnsStats?.total, 0),
     blockedDnsQueries: toNumber(dnsStats?.blocked, 0),
+    unmappedDnsQueries: toNumber(dnsStats?.unmapped, 0),
     adguardConnected: adguardStatus.connected,
     adguardVersion: adguardStatus.version || null,
+    adguardError: adguardStatus.error || syncState.lastError || null,
+    lastDnsSyncAt: syncState.lastSyncAt,
+    mikrotikCoaEnabled: settings.mikrotikCoaEnabled,
+    mikrotikApiEnabled: settings.mikrotikApiEnabled,
     demoMode: env.demoMode,
   })
 })
@@ -163,7 +174,7 @@ dashboardRoutes.get('/vlan-traffic', async (c) => {
       db.queryOne<{ cnt: number }>(
         `SELECT COUNT(*) AS cnt
          FROM radacct a
-         JOIN nm_users u ON u.email = a.username
+         JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
          WHERE u.role_id = $1 AND a.acctstoptime IS NULL`,
         [r.id],
       ),
@@ -171,7 +182,7 @@ dashboardRoutes.get('/vlan-traffic', async (c) => {
         `SELECT COALESCE(SUM(a.acctinputoctets), 0) AS up_bytes,
                 COALESCE(SUM(a.acctoutputoctets), 0) AS down_bytes
          FROM radacct a
-         JOIN nm_users u ON u.email = a.username
+         JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
          WHERE u.role_id = $1 AND (a.acctstarttime >= $2 OR a.acctstoptime IS NULL)`,
         [r.id, cutoff],
       ),
@@ -223,6 +234,7 @@ dashboardRoutes.get('/active-sessions', async (c) => {
     user_id: number | null
     full_name: string | null
     department: string | null
+    user_status: string | null
     role_id: number | null
     role_name: string | null
     vlan_id: number | null
@@ -231,10 +243,10 @@ dashboardRoutes.get('/active-sessions', async (c) => {
     `SELECT a.radacctid, a.acctsessionid, a.acctuniqueid, a.username, a.nasipaddress, a.nasportid,
             a.acctstarttime, a.acctupdatetime, a.acctsessiontime, a.acctinputoctets, a.acctoutputoctets,
             a.callingstationid, a.framedipaddress,
-            u.id AS user_id, u.full_name, u.department, u.role_id,
+            u.id AS user_id, u.full_name, u.department, u.status AS user_status, u.role_id,
             r.name AS role_name, r.vlan_id, r.color AS role_color
      FROM radacct a
-     LEFT JOIN nm_users u ON u.email = a.username
+     LEFT JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
      LEFT JOIN nm_roles r ON r.id = u.role_id
      WHERE a.acctstoptime IS NULL
      ORDER BY (COALESCE(a.acctinputoctets, 0) + COALESCE(a.acctoutputoctets, 0)) DESC`,
@@ -242,14 +254,21 @@ dashboardRoutes.get('/active-sessions', async (c) => {
 
   const sessions = []
   for (const s of rows) {
-    const bw = await db.queryOne<{ rx_bps: number; tx_bps: number; sampled_at: string }>(
-      `SELECT rx_bps, tx_bps, sampled_at
-       FROM nm_bandwidth_samples
-       WHERE acctuniqueid = $1
-       ORDER BY sampled_at DESC
-       LIMIT 1`,
-      [s.acctuniqueid],
-    )
+    const [bw, dhcpIp] = await Promise.all([
+      db.queryOne<{ rx_bps: number; tx_bps: number; sampled_at: string }>(
+        `SELECT rx_bps, tx_bps, sampled_at
+         FROM nm_bandwidth_samples
+         WHERE acctuniqueid = $1
+         ORDER BY sampled_at DESC
+         LIMIT 1`,
+        [s.acctuniqueid],
+      ),
+      normalizeIp(s.framedipaddress) ? Promise.resolve(null) : lookupIpByMac(db, s.callingstationid),
+    ])
+
+    const radiusIp = normalizeIp(s.framedipaddress)
+    const framedIp = radiusIp || dhcpIp || '-'
+    const ipSource: 'radius' | 'dhcp' | 'none' = radiusIp ? 'radius' : dhcpIp ? 'dhcp' : 'none'
 
     sessions.push({
       id: toNumber(s.radacctid, 0),
@@ -259,11 +278,13 @@ dashboardRoutes.get('/active-sessions', async (c) => {
       fullName: s.full_name || s.username,
       username: s.username,
       department: s.department || '',
+      userStatus: s.user_status || 'active',
       roleId: s.role_id,
       roleName: s.role_name || 'Tanpa Role',
       vlanId: s.vlan_id,
       roleColor: s.role_color || '#64748b',
-      framedIp: s.framedipaddress || '-',
+      framedIp,
+      ipSource,
       macAddress: s.callingstationid || '-',
       nasIp: s.nasipaddress,
       nasPort: s.nasportid || '-',
@@ -305,15 +326,15 @@ dashboardRoutes.get('/top-users', async (c) => {
             u.role_id, r.name AS role_name, r.vlan_id, r.color AS role_color,
             COALESCE((
               SELECT SUM(a.acctinputoctets) FROM radacct a
-              WHERE a.username = u.email AND (a.acctstarttime >= $1 OR a.acctstoptime IS NULL)
+              WHERE LOWER(a.username) = LOWER(u.email) AND (a.acctstarttime >= $1 OR a.acctstoptime IS NULL)
             ), 0) AS upload_bytes,
             COALESCE((
               SELECT SUM(a.acctoutputoctets) FROM radacct a
-              WHERE a.username = u.email AND (a.acctstarttime >= $1 OR a.acctstoptime IS NULL)
+              WHERE LOWER(a.username) = LOWER(u.email) AND (a.acctstarttime >= $1 OR a.acctstoptime IS NULL)
             ), 0) AS download_bytes,
             (
               SELECT COUNT(*) FROM radacct a
-              WHERE a.username = u.email AND a.acctstoptime IS NULL
+              WHERE LOWER(a.username) = LOWER(u.email) AND a.acctstoptime IS NULL
             ) AS online_count
      FROM nm_users u
      JOIN nm_roles r ON r.id = u.role_id`,

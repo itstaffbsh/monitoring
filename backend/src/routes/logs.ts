@@ -1,7 +1,10 @@
 import { Hono } from 'hono'
+import { env } from '../config.js'
 import { getDb } from '../db/index.js'
-import { syncAdGuardQueryLogs } from '../services/adguard.js'
+import { getAdGuardSyncState, syncAdGuardQueryLogs } from '../services/adguard.js'
 import { buildCsv } from '../services/csv.js'
+import { syncMikrotikLeases } from '../services/mikrotik.js'
+import { getRuntimeSettings } from '../services/settings.js'
 import { rangeToCutoffIso, toNumber, type AppVariables } from '../types.js'
 
 export const logRoutes = new Hono<{ Variables: AppVariables }>()
@@ -145,9 +148,10 @@ logRoutes.get('/dns/summary', async (c) => {
   const whereSql = `WHERE ${whereParts.join(' AND ')}`
 
   const [totals, topAllowed, topBlocked, topUsers] = await Promise.all([
-    db.queryOne<{ total: number; blocked: number }>(
+    db.queryOne<{ total: number; blocked: number; unmapped: number }>(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked,
+              SUM(CASE WHEN user_id IS NULL THEN 1 ELSE 0 END) AS unmapped
        FROM nm_dns_logs ${whereSql}`,
       params,
     ),
@@ -174,11 +178,13 @@ logRoutes.get('/dns/summary', async (c) => {
 
   const total = toNumber(totals?.total, 0)
   const blocked = toNumber(totals?.blocked, 0)
+  const unmapped = toNumber(totals?.unmapped, 0)
 
   return c.json({
     range,
     totalQueries: total,
     blockedQueries: blocked,
+    unmappedQueries: unmapped,
     blockedPercent: total > 0 ? Number(((blocked / total) * 100).toFixed(1)) : 0,
     topAllowed: topAllowed.map((d) => ({ domain: d.domain, hits: toNumber(d.hits, 0) })),
     topBlocked: topBlocked.map((d) => ({ domain: d.domain, hits: toNumber(d.hits, 0), rule: d.rule })),
@@ -188,21 +194,39 @@ logRoutes.get('/dns/summary', async (c) => {
       hits: toNumber(u.hits, 0),
       blocked: toNumber(u.blocked, 0),
     })),
+    syncState: getAdGuardSyncState(),
   })
 })
 
 logRoutes.post('/dns/sync', async (c) => {
   const db = getDb()
+  const settings = await getRuntimeSettings(db)
+  let leaseInfo = ''
+  if (settings.mikrotikApiEnabled && !env.demoMode) {
+    const leaseRes = await syncMikrotikLeases(db)
+    if (leaseRes.error) {
+      leaseInfo = ` (Sync DHCP/ARP RB3011 peringatan: ${leaseRes.error})`
+    } else if (leaseRes.synced > 0) {
+      leaseInfo = ` (DHCP/ARP RB3011: ${leaseRes.dhcpCount} lease, ${leaseRes.arpCount} ARP)`
+    }
+  }
+
   const result = await syncAdGuardQueryLogs(db, 500)
   if (result.error) {
-    return c.json({ ...result, message: `Sinkronisasi AdGuard gagal: ${result.error}` }, 502)
+    return c.json({ ...result, message: `Sinkronisasi AdGuard gagal: ${result.error}${leaseInfo}` }, 502)
   }
+
+  const extra = [
+    result.backfilled > 0 ? `${result.backfilled} log lama berhasil dipetakan` : null,
+    result.unmapped > 0 ? `${result.unmapped} query belum terpetakan ke user` : null,
+  ].filter(Boolean).join(', ')
+
   return c.json({
     ...result,
     message:
       result.source === 'demo'
         ? `[DEMO] ${result.synced} log DNS simulasi baru berhasil ditambahkan.`
-        : `Sinkronisasi selesai: ${result.synced} log baru ditambahkan (${result.skipped} duplikat dilewati).`,
+        : `Sinkronisasi selesai: ${result.synced} log baru/diperbarui (${result.skipped} duplikat dilewati)${extra ? ` • ${extra}` : ''}${leaseInfo}.`,
   })
 })
 

@@ -22,4 +22,9 @@ export const env = {
   mikrotikNasIp: process.env.MIKROTIK_NAS_IP || '10.71.32.1',
   mikrotikRadiusSecret: process.env.MIKROTIK_RADIUS_SECRET || 'ChangeMeRadiusSecret',
   mikrotikCoaPort: Number(process.env.MIKROTIK_COA_PORT || 3799),
+  mikrotikApiEnabled: (process.env.MIKROTIK_API_ENABLED || 'false').toLowerCase() === 'true',
+  mikrotikApiUrl: process.env.MIKROTIK_API_URL || '',
+  mikrotikApiUsername: process.env.MIKROTIK_API_USERNAME || 'netmonitor',
+  mikrotikApiPassword: process.env.MIKROTIK_API_PASSWORD || '',
+  mikrotikApiInsecureTls: (process.env.MIKROTIK_API_INSECURE_TLS || 'true').toLowerCase() !== 'false',
 } as const

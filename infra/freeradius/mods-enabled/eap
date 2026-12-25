@@ -20,7 +20,8 @@ eap {
         private_key_file = ${certdir}/server.pem
         certificate_file = ${certdir}/server.pem
         ca_file = ${cadir}/ca.pem
-        dh_file = ${certdir}/dh
+        # dh_file tidak lagi diperlukan pada FreeRADIUS 3.2 + OpenSSL 3 (auto-DH / ECDH)
+        # dh_file = ${certdir}/dh
         ca_path = ${cadir}
         cipher_list = "DEFAULT"
         tls_min_version = "1.2"

@@ -123,8 +123,15 @@ add chain=input in-interface=bridge1 action=accept comment="Mgmt from bridge1"
 add chain=input in-interface=ether10 action=accept comment="Mgmt from Off-Bridge"
 add chain=input in-interface-list=LAN-CLIENTS protocol=udp dst-port=67,68 action=accept comment="Allow DHCP"
 
-# Blokir DNS-over-TLS (port 853) agar client tidak mem-bypass AdGuard Home
-add chain=forward in-interface-list=LAN-CLIENTS protocol=tcp dst-port=853 action=drop comment="Block DoT Bypass"
+# Blokir DNS-over-TLS (TCP 853) & DNS-over-QUIC (UDP 853) agar client tidak mem-bypass AdGuard Home
+add chain=forward in-interface-list=LAN-CLIENTS protocol=tcp dst-port=853 action=drop comment="Block DoT Bypass (LAN-CLIENTS)"
+add chain=forward in-interface-list=LAN-CLIENTS protocol=udp dst-port=853 action=drop comment="Block DoQ Bypass (LAN-CLIENTS)"
+
+# Paksa user LAN di Mgmt (bridge1) juga lewat AdGuard (kecuali server AdGuard 10.61.32.10 sendiri)
+add chain=forward in-interface=bridge1 src-address=!10.61.32.10 dst-address=!10.61.32.10 protocol=udp dst-port=53 action=drop comment="Block External DNS UDP (bridge1)"
+add chain=forward in-interface=bridge1 src-address=!10.61.32.10 dst-address=!10.61.32.10 protocol=tcp dst-port=53 action=drop comment="Block External DNS TCP (bridge1)"
+add chain=forward in-interface=bridge1 src-address=!10.61.32.10 protocol=tcp dst-port=853 action=drop comment="Block DoT Bypass (bridge1)"
+add chain=forward in-interface=bridge1 src-address=!10.61.32.10 protocol=udp dst-port=853 action=drop comment="Block DoQ Bypass (bridge1)"
 
 # Izinkan semua client VLAN mengakses AdGuard Home DNS (10.61.32.10:53)
 add chain=forward in-interface-list=LAN-CLIENTS dst-address=10.61.32.10 protocol=udp dst-port=53 action=accept comment="Allow AdGuard DNS UDP"
@@ -156,9 +163,45 @@ set accept=yes port=3799
 # ------------------------------------------------------------------------------
 # Pastikan Switch/NIC Client mendukung IEEE 802.1X (EAP-PEAP / MSCHAPv2).
 # FreeRADIUS akan mengembalikan Tunnel-Private-Group-Id (1/500/200) & Mikrotik-Rate-Limit.
+# PENTING: JANGAN set `reject-vlan-id=200`! Karena vlan200-guest memiliki akses
+# internet, reject-vlan-id=200 menyebabkan user LAN yang di-suspend/diputus tetap
+# mendapat internet lewat VLAN 200. Biarkan tanpa reject-vlan-id agar port diblokir.
 /interface/dot1x/server
-add interface=ether4 auth-types=dot1x reject-vlan-id=200 accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether4"
-add interface=ether5 auth-types=dot1x reject-vlan-id=200 accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether5"
+add interface=ether4 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether4"
+add interface=ether5 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether5"
+# PERINGATAN: Port LAN lain (ether6-ether9) yang TIDAK memiliki dot1x akan mem-bypass
+# autentikasi 802.1X & pemutusan sesi! Aktifkan baris berikut jika port dipakai client LAN:
+# add interface=ether6 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether6"
+# add interface=ether7 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether7"
+# add interface=ether8 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether8"
+# add interface=ether9 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether9"
+
+# ------------------------------------------------------------------------------
+# 6B. Sinkronisasi Lease DHCP IP <-> MAC ke NetMonitor (WAJIB untuk LAN 802.1X!)
+# ------------------------------------------------------------------------------
+# Autentikasi 802.1X berjalan di Layer-2 sehingga radacct tidak membawa Framed-IP-Address.
+# Skrip ini mengirim mapping IP <-> MAC ke backend NetMonitor agar log DNS AdGuard
+# langsung terpetakan ke user yang login.
+/system/script
+add name=netmonitor-dhcp-sync policy=read,write,test source={
+  :if ($leaseBound = 1) do={
+    :do {
+      /tool/fetch url=("http://10.61.32.10:4000/api/integrations/mikrotik/dhcp-lease\?secret=Bl4ckjack&ip=" . $leaseActIP . "&mac=" . $leaseActMAC . "&host=" . $"lease-hostname" . "&bound=1") keep-result=no
+    } on-error={}
+  }
+}
+
+/ip/dhcp-server
+set dhcp-mgmt    lease-script=netmonitor-dhcp-sync
+set dhcp-vlan500 lease-script=netmonitor-dhcp-sync
+set dhcp-vlan200 lease-script=netmonitor-dhcp-sync
+
+# ------------------------------------------------------------------------------
+# 6C. (Opsional) User REST API RouterOS v7 untuk Sync IP/MAC & Force Disconnect
+# ------------------------------------------------------------------------------
+# Aktifkan di NetMonitor Dashboard -> Pengaturan -> MikroTik RouterOS v7 REST API:
+# /user/group add name=netmonitor-rest policy=read,write,api,rest-api
+# /user add name=netmonitor group=netmonitor-rest password=GantiPasswordKuat address=10.61.32.10/32
 
 # ------------------------------------------------------------------------------
 # 7. OPSI B (Alternatif): Hotspot Captive Portal + RADIUS Accounting

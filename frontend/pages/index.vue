@@ -36,6 +36,33 @@
       </div>
     </div>
 
+    <!-- Diagnostic Banners -->
+    <div
+      v-if="overview && (!overview.adguardConnected || overview.adguardError)"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+    >
+      <div>
+        <strong>Koneksi / Sinkronisasi AdGuard Home bermasalah:</strong>
+        {{ overview.adguardError || 'Tidak dapat menghubungi AdGuard Home API.' }}
+      </div>
+      <NuxtLink to="/settings" class="font-semibold underline hover:text-rose-950">Periksa Pengaturan</NuxtLink>
+    </div>
+
+    <div
+      v-if="overview && overview.unmappedDnsQueries > 0"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+    >
+      <div>
+        <strong>{{ overview.unmappedDnsQueries }} query DNS belum terpetakan ke user.</strong>
+        Umum terjadi pada <strong>LAN 802.1X</strong> sebelum sinkronisasi DHCP/ARP MikroTik aktif, atau pada mode Hotspot jika
+        redirect DNS belum di chain <code class="font-mono-num">pre-hotspot</code>.
+      </div>
+      <div class="flex shrink-0 gap-3">
+        <NuxtLink to="/logs" class="font-semibold underline hover:text-amber-950">Lihat Log DNS</NuxtLink>
+        <NuxtLink to="/settings" class="font-semibold underline hover:text-amber-950">Atur Sync RB3011</NuxtLink>
+      </div>
+    </div>
+
     <!-- KPI Grid -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard
@@ -192,6 +219,108 @@
         </div>
       </div>
     </div>
+
+    <!-- Recent DNS Activity & Top Domains -->
+    <div class="grid grid-cols-1 gap-6 xl:grid-cols-3">
+      <div class="card overflow-hidden xl:col-span-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">Aktivitas Akses Website / Domain Terbaru (AdGuard Home)</h2>
+            <p class="text-xs text-slate-500">
+              Domain yang diakses seluruh client
+              <span v-if="overview?.lastDnsSyncAt"> • Sync terakhir: {{ formatDateTime(overview.lastDnsSyncAt) }}</span>
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button class="btn-secondary px-2.5 py-1 text-xs" :disabled="syncingDns" @click="syncDnsNow">
+              <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': syncingDns }" />
+              {{ syncingDns ? 'Sinkron...' : 'Sync AdGuard' }}
+            </button>
+            <NuxtLink to="/logs" class="text-xs font-semibold text-indigo-600 hover:underline">Lihat semua log</NuxtLink>
+          </div>
+        </div>
+        <div v-if="syncMsg" class="border-b border-slate-100 bg-indigo-50/70 px-5 py-2 text-xs text-indigo-800">
+          {{ syncMsg }}
+        </div>
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-slate-100 text-xs">
+            <thead class="bg-slate-50 text-left text-[11px] font-semibold uppercase text-slate-500">
+              <tr>
+                <th class="px-4 py-2.5">Waktu</th>
+                <th class="px-4 py-2.5">User / IP Client</th>
+                <th class="px-4 py-2.5">VLAN</th>
+                <th class="px-4 py-2.5">Domain</th>
+                <th class="px-4 py-2.5">Status</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <tr v-for="l in recentDns" :key="l.id" class="hover:bg-slate-50">
+                <td class="whitespace-nowrap px-4 py-2 font-mono-num text-slate-500">{{ formatDateTime(l.queried_at) }}</td>
+                <td class="px-4 py-2">
+                  <NuxtLink v-if="l.user_id" :to="`/users/${l.user_id}`" class="font-semibold text-slate-900 hover:text-indigo-600">
+                    {{ l.full_name || l.username }}
+                  </NuxtLink>
+                  <span v-else class="text-amber-700">Belum terpetakan</span>
+                  <p class="font-mono-num text-[11px] text-slate-400">{{ l.client_ip }}</p>
+                </td>
+                <td class="px-4 py-2">
+                  <VlanBadge v-if="l.vlan_id" :vlan-id="l.vlan_id" :color="l.role_color" />
+                  <span v-else class="text-slate-400">-</span>
+                </td>
+                <td class="px-4 py-2 font-mono-num font-medium text-slate-900">{{ l.domain }}</td>
+                <td class="px-4 py-2">
+                  <span
+                    :class="[
+                      'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase',
+                      l.status === 'blocked' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700',
+                    ]"
+                  >
+                    {{ l.status }}
+                  </span>
+                </td>
+              </tr>
+              <tr v-if="recentDns.length === 0">
+                <td colspan="5" class="px-4 py-8 text-center text-xs text-slate-400">
+                  Belum ada data akses DNS dari AdGuard Home. Klik <strong>Sync AdGuard</strong> atau periksa pengaturan DNS/RB3011.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card space-y-5 p-5">
+        <div>
+          <h3 class="mb-2.5 text-sm font-bold text-slate-900">Top Domain Diakses</h3>
+          <div v-if="dnsSummary?.topAllowed?.length" class="space-y-1.5">
+            <div
+              v-for="d in dnsSummary.topAllowed.slice(0, 8)"
+              :key="`a-${d.domain}`"
+              class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5 text-xs"
+            >
+              <span class="truncate font-mono-num text-slate-800">{{ d.domain }}</span>
+              <span class="ml-2 shrink-0 font-mono-num font-bold text-emerald-700">{{ d.hits }}</span>
+            </div>
+          </div>
+          <p v-else class="text-xs text-slate-400">Belum ada domain diizinkan.</p>
+        </div>
+
+        <div class="border-t border-slate-100 pt-4">
+          <h3 class="mb-2.5 text-sm font-bold text-slate-900">Top Domain Diblokir</h3>
+          <div v-if="dnsSummary?.topBlocked?.length" class="space-y-1.5">
+            <div
+              v-for="d in dnsSummary.topBlocked.slice(0, 8)"
+              :key="`b-${d.domain}`"
+              class="flex items-center justify-between rounded-lg bg-rose-50/70 px-3 py-1.5 text-xs"
+            >
+              <span class="truncate font-mono-num text-rose-900">{{ d.domain }}</span>
+              <span class="ml-2 shrink-0 font-mono-num font-bold text-rose-700">{{ d.hits }}</span>
+            </div>
+          </div>
+          <p v-else class="text-xs text-slate-400">Tidak ada domain diblokir pada rentang ini.</p>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -199,7 +328,7 @@
 import { ArrowDownCircle, ArrowUpCircle, RefreshCw, ShieldAlert, Users } from 'lucide-vue-next'
 
 const { request } = useApi()
-const { formatBytes, formatBps, formatDuration } = useFormat()
+const { formatBytes, formatBps, formatDateTime, formatDuration } = useFormat()
 
 const rangeOptions = [
   { value: '1h', label: '1 Jam' },
@@ -210,11 +339,15 @@ const rangeOptions = [
 
 const range = ref('24h')
 const loading = ref(false)
+const syncingDns = ref(false)
+const syncMsg = ref('')
 const overview = ref<any>(null)
 const series = ref<any[]>([])
 const vlans = ref<any[]>([])
 const topUsers = ref<any[]>([])
 const sessions = ref<any[]>([])
+const recentDns = ref<any[]>([])
+const dnsSummary = ref<any>(null)
 
 const blockedPercent = computed(() => {
   const total = overview.value?.totalDnsQueries || 0
@@ -226,20 +359,38 @@ const blockedPercent = computed(() => {
 async function loadAll() {
   loading.value = true
   try {
-    const [ov, bw, vl, tu, ss] = await Promise.all([
+    const [ov, bw, vl, tu, ss, dnsRes, dnsSum] = await Promise.all([
       request('/api/dashboard/overview', { query: { range: range.value } }),
       request('/api/dashboard/bandwidth-series', { query: { range: range.value } }),
       request('/api/dashboard/vlan-traffic', { query: { range: range.value } }),
       request('/api/dashboard/top-users', { query: { range: range.value, limit: 7 } }),
       request('/api/dashboard/active-sessions'),
+      request('/api/logs/dns', { query: { limit: 15 } }),
+      request('/api/logs/dns/summary', { query: { range: range.value } }),
     ])
     overview.value = ov
     series.value = bw.series || []
     vlans.value = vl.vlans || []
     topUsers.value = tu.users || []
     sessions.value = ss.sessions || []
+    recentDns.value = dnsRes.logs || []
+    dnsSummary.value = dnsSum
   } finally {
     loading.value = false
+  }
+}
+
+async function syncDnsNow() {
+  syncingDns.value = true
+  syncMsg.value = ''
+  try {
+    const res = await request('/api/logs/dns/sync', { method: 'POST' })
+    syncMsg.value = res.message
+    await loadAll()
+  } catch (err: any) {
+    syncMsg.value = err.message
+  } finally {
+    syncingDns.value = false
   }
 }
 

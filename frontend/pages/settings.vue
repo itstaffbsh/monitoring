@@ -90,6 +90,83 @@
       <p v-if="coaTestMsg" class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
         {{ coaTestMsg }}
       </p>
+    </div>
+
+    <!-- MikroTik REST API -->
+    <div class="card p-6">
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">MikroTik RouterOS v7 REST API (Sync IP/MAC LAN 802.1X &amp; Force Disconnect)</h2>
+          <p class="text-xs text-slate-500">
+            Menyinkronkan tabel DHCP/ARP agar log DNS AdGuard terpetakan ke user LAN 802.1X, serta memutus sesi 802.1X/Hotspot
+            dan connection tracking secara paksa di RB3011.
+          </p>
+        </div>
+        <div class="flex gap-2">
+          <button class="btn-secondary text-xs" :disabled="testingMikrotik" @click="testMikrotik">
+            {{ testingMikrotik ? 'Menguji...' : 'Test Koneksi API' }}
+          </button>
+          <button class="btn-secondary text-xs" :disabled="syncingLeases" @click="syncLeases">
+            {{ syncingLeases ? 'Sinkron...' : 'Sync DHCP/ARP Sekarang' }}
+          </button>
+        </div>
+      </div>
+
+      <label class="mb-4 flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-800">
+        <input v-model="form.mikrotikApiEnabled" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+        Aktifkan integrasi REST API MikroTik RouterOS v7
+      </label>
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label class="label-text">URL REST API MikroTik</label>
+          <input v-model="form.mikrotikApiUrl" type="url" class="input-field font-mono-num" placeholder="http://10.71.32.1 atau https://10.71.32.1" />
+        </div>
+        <div>
+          <label class="label-text">Username API</label>
+          <input v-model="form.mikrotikApiUsername" type="text" class="input-field font-mono-num" placeholder="netmonitor" />
+        </div>
+        <div>
+          <label class="label-text">Password API {{ form.hasMikrotikApiPassword ? '(terisi — kosongkan jika tetap)' : '' }}</label>
+          <input v-model="form.mikrotikApiPassword" type="password" class="input-field font-mono-num" placeholder="••••••••" />
+        </div>
+        <div class="flex items-end pb-2">
+          <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+            <input v-model="form.mikrotikApiInsecureTls" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+            Izinkan sertifikat TLS self-signed (HTTPS RB3011)
+          </label>
+        </div>
+      </div>
+
+      <p
+        v-if="mikrotikTestMsg"
+        :class="[
+          'mt-3 rounded-lg border px-3 py-2 text-xs',
+          mikrotikTestOk ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700',
+        ]"
+      >
+        {{ mikrotikTestMsg }}
+      </p>
+
+      <p v-if="leaseSyncMsg" class="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-800">
+        {{ leaseSyncMsg }}
+      </p>
+
+      <details class="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+        <summary class="cursor-pointer font-semibold text-slate-900">
+          Lihat snippet RouterOS v7 (User REST API &amp; alternatif webhook DHCP lease-script)
+        </summary>
+        <div class="mt-3 space-y-3">
+          <div>
+            <p class="mb-1 font-semibold">1. User khusus REST API (ganti password &amp; IP server):</p>
+            <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono-num text-[11px] text-slate-100">{{ routerRestSnippet }}</pre>
+          </div>
+          <div>
+            <p class="mb-1 font-semibold">2. Alternatif tanpa password API — DHCP lease-script webhook (ganti IP server &amp; RADIUS secret):</p>
+            <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono-num text-[11px] text-slate-100">{{ dhcpScriptSnippet }}</pre>
+          </div>
+        </div>
+      </details>
 
       <div class="mt-5 flex justify-end gap-3">
         <span v-if="saveMsg" class="self-center text-xs font-medium text-emerald-600">{{ saveMsg }}</span>
@@ -139,6 +216,12 @@ const form = reactive({
   mikrotikCoaPort: 3799,
   mikrotikRadiusSecret: '',
   hasRadiusSecret: false,
+  mikrotikApiEnabled: false,
+  mikrotikApiUrl: '',
+  mikrotikApiUsername: 'netmonitor',
+  mikrotikApiPassword: '',
+  hasMikrotikApiPassword: false,
+  mikrotikApiInsecureTls: true,
   demoMode: false,
   dbDriver: 'sqlite',
 })
@@ -149,7 +232,24 @@ const testingAdguard = ref(false)
 const adguardTestMsg = ref('')
 const adguardTestOk = ref(false)
 const coaTestMsg = ref('')
+const testingMikrotik = ref(false)
+const mikrotikTestMsg = ref('')
+const mikrotikTestOk = ref(false)
+const syncingLeases = ref(false)
+const leaseSyncMsg = ref('')
 const tickLoading = ref(false)
+
+const routerRestSnippet = `/user/group add name=netmonitor-rest policy=read,write,api,rest-api
+/user add name=netmonitor group=netmonitor-rest password=GantiPasswordKuat address=10.61.32.10/32`
+
+const dhcpScriptSnippet = `/system/script add name=netmonitor-dhcp-sync source={
+  :if ($leaseBound = 1) do={
+    :do {
+      /tool/fetch url=("http://10.61.32.10:4000/api/integrations/mikrotik/dhcp-lease?secret=GantiRadiusSecret&ip=" . $leaseActIP . "&mac=" . $leaseActMAC . "&host=" . $"lease-hostname" . "&bound=1") keep-result=no
+    } on-error={}
+  }
+}
+/ip/dhcp-server set [find] lease-script=netmonitor-dhcp-sync`
 
 const pwdForm = reactive({ currentPassword: '', newPassword: '' })
 const pwdMsg = ref('')
@@ -161,6 +261,7 @@ async function loadSettings() {
     ...res.settings,
     adguardPassword: '',
     mikrotikRadiusSecret: '',
+    mikrotikApiPassword: '',
   })
 }
 
@@ -179,6 +280,11 @@ async function saveSettings() {
         mikrotikNasIp: form.mikrotikNasIp,
         mikrotikCoaPort: form.mikrotikCoaPort,
         mikrotikRadiusSecret: form.mikrotikRadiusSecret || undefined,
+        mikrotikApiEnabled: form.mikrotikApiEnabled,
+        mikrotikApiUrl: form.mikrotikApiUrl,
+        mikrotikApiUsername: form.mikrotikApiUsername,
+        mikrotikApiPassword: form.mikrotikApiPassword || undefined,
+        mikrotikApiInsecureTls: form.mikrotikApiInsecureTls,
       },
     })
     saveMsg.value = res.message
@@ -187,6 +293,42 @@ async function saveSettings() {
     saveMsg.value = err.message
   } finally {
     saving.value = false
+  }
+}
+
+async function testMikrotik() {
+  testingMikrotik.value = true
+  mikrotikTestMsg.value = ''
+  try {
+    const res = await request('/api/settings/test-mikrotik', {
+      method: 'POST',
+      body: {
+        mikrotikApiUrl: form.mikrotikApiUrl || undefined,
+        mikrotikApiUsername: form.mikrotikApiUsername || undefined,
+        mikrotikApiPassword: form.mikrotikApiPassword || undefined,
+        mikrotikApiInsecureTls: form.mikrotikApiInsecureTls,
+      },
+    })
+    mikrotikTestOk.value = true
+    mikrotikTestMsg.value = `Terhubung ke ${res.identity || 'MikroTik'} (${res.boardName || ''} RouterOS ${res.version || ''}).`
+  } catch (err: any) {
+    mikrotikTestOk.value = false
+    mikrotikTestMsg.value = err.message
+  } finally {
+    testingMikrotik.value = false
+  }
+}
+
+async function syncLeases() {
+  syncingLeases.value = true
+  leaseSyncMsg.value = ''
+  try {
+    const res = await request('/api/settings/sync-mikrotik-leases', { method: 'POST' })
+    leaseSyncMsg.value = res.message
+  } catch (err: any) {
+    leaseSyncMsg.value = err.message
+  } finally {
+    syncingLeases.value = false
   }
 }
 

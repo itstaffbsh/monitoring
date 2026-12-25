@@ -2,7 +2,30 @@ import crypto from 'node:crypto'
 import { env } from '../config.js'
 import type { DbClient } from '../db/index.js'
 import { sha256 } from './crypto.js'
+import { lookupMacByIp, macVariants, normalizeIp } from './mikrotik.js'
 import { getRuntimeSettings } from './settings.js'
+
+export interface AdGuardSyncState {
+  lastSyncAt: string | null
+  lastError: string | null
+  lastFetched: number
+  lastSynced: number
+  lastMapped: number
+  lastUnmapped: number
+}
+
+const adguardSyncState: AdGuardSyncState = {
+  lastSyncAt: null,
+  lastError: null,
+  lastFetched: 0,
+  lastSynced: 0,
+  lastMapped: 0,
+  lastUnmapped: 0,
+}
+
+export function getAdGuardSyncState(): AdGuardSyncState {
+  return { ...adguardSyncState }
+}
 
 interface AdGuardQueryLogItem {
   time: string
@@ -109,36 +132,90 @@ interface MatchedUser {
 
 export async function correlateIpToUser(
   db: DbClient,
-  clientIp: string,
+  rawClientIp: string,
   queriedAtIso: string,
 ): Promise<MatchedUser | null> {
-  // Prioritas 1: korelasi historis ke sesi radacct saat query terjadi
-  const acctMatch = await db.queryOne<{
-    username: string
-  }>(
-    `SELECT username
-     FROM radacct
-     WHERE framedipaddress = $1
-       AND acctstarttime <= $2
-       AND (acctstoptime IS NULL OR acctstoptime >= $2)
-       AND username IS NOT NULL
-     ORDER BY acctstarttime DESC
-     LIMIT 1`,
-    [clientIp, queriedAtIso],
-  )
+  const clientIp = normalizeIp(rawClientIp)
+  if (!clientIp) return null
 
-  if (acctMatch?.username) {
+  const clientIpCidr = `${clientIp}/32`
+  const queriedMs = new Date(queriedAtIso).getTime()
+  const baseMs = Number.isFinite(queriedMs) ? queriedMs : Date.now()
+  const skewMs = 5 * 60 * 1000
+  const skewBeforeIso = new Date(baseMs - skewMs).toISOString()
+  const skewAfterIso = new Date(baseMs + skewMs).toISOString()
+
+  const findUserByEmail = async (email: string): Promise<MatchedUser | null> => {
     const user = await db.queryOne<MatchedUser>(
       `SELECT u.id AS user_id, u.email AS username, u.role_id, r.vlan_id
        FROM nm_users u
        JOIN nm_roles r ON r.id = u.role_id
-       WHERE u.email = $1`,
-      [acctMatch.username],
+       WHERE LOWER(u.email) = LOWER($1)
+       LIMIT 1`,
+      [email],
     )
+    return user ?? null
+  }
+
+  // Prioritas 1: korelasi historis ke sesi radacct berdasarkan framedipaddress (support CIDR /32 & toleransi ±5 menit)
+  const acctMatch = await db.queryOne<{ username: string }>(
+    `SELECT username
+     FROM radacct
+     WHERE (framedipaddress = $1 OR framedipaddress = $2)
+       AND acctstarttime <= $3
+       AND (acctstoptime IS NULL OR acctstoptime >= $4)
+       AND username IS NOT NULL
+       AND username <> ''
+     ORDER BY CASE WHEN acctstoptime IS NULL THEN 0 ELSE 1 END ASC, acctstarttime DESC
+     LIMIT 1`,
+    [clientIp, clientIpCidr, skewAfterIso, skewBeforeIso],
+  )
+  if (acctMatch?.username) {
+    const user = await findUserByEmail(acctMatch.username)
     if (user) return user
   }
 
-  // Prioritas 2: fallback ke static_ip atau last_ip user
+  // Prioritas 2: korelasi LAN 802.1X melalui tabel DHCP/ARP lease (IP -> MAC -> radacct.callingstationid)
+  const mac = await lookupMacByIp(db, clientIp)
+  if (mac) {
+    const variants = macVariants(mac)
+    if (variants.length === 3) {
+      const macMatch = await db.queryOne<{ username: string }>(
+        `SELECT username
+         FROM radacct
+         WHERE UPPER(callingstationid) IN ($1, $2, $3)
+           AND (acctstoptime IS NULL OR (acctstarttime <= $4 AND acctstoptime >= $5))
+           AND username IS NOT NULL
+           AND username <> ''
+         ORDER BY CASE WHEN acctstoptime IS NULL THEN 0 ELSE 1 END ASC, acctstarttime DESC
+         LIMIT 1`,
+        [variants[0], variants[1], variants[2], skewAfterIso, skewBeforeIso],
+      )
+      if (macMatch?.username) {
+        const user = await findUserByEmail(macMatch.username)
+        if (user) return user
+      }
+    }
+  }
+
+  // Prioritas 3: sesi aktif radacct dengan IP cocok (menangani perbedaan jam >5 menit)
+  const activeIpMatch = await db.queryOne<{ username: string }>(
+    `SELECT username
+     FROM radacct
+     WHERE (framedipaddress = $1 OR framedipaddress = $2)
+       AND acctstoptime IS NULL
+       AND username IS NOT NULL
+       AND username <> ''
+     ORDER BY acctstarttime DESC
+     LIMIT 1`,
+    [clientIp, clientIpCidr],
+  )
+  if (activeIpMatch?.username) {
+    const user = await findUserByEmail(activeIpMatch.username)
+    if (user) return user
+  }
+
+  // Prioritas 4: fallback ke static_ip atau last_ip user
   const fallback = await db.queryOne<MatchedUser>(
     `SELECT u.id AS user_id, u.email AS username, u.role_id, r.vlan_id
      FROM nm_users u
@@ -148,6 +225,64 @@ export async function correlateIpToUser(
     [clientIp],
   )
   return fallback ?? null
+}
+
+export async function backfillUnmappedDnsLogs(
+  db: DbClient,
+  onlyIp?: string,
+  limit = 500,
+): Promise<number> {
+  const normIp = onlyIp ? normalizeIp(onlyIp) : null
+  const rows = normIp
+    ? await db.query<{ id: number; client_ip: string; queried_at: string }>(
+        `SELECT id, client_ip, queried_at
+         FROM nm_dns_logs
+         WHERE user_id IS NULL AND (client_ip = $1 OR client_ip = $2)
+         ORDER BY queried_at DESC
+         LIMIT $3`,
+        [normIp, `${normIp}/32`, limit],
+      )
+    : await db.query<{ id: number; client_ip: string; queried_at: string }>(
+        `SELECT id, client_ip, queried_at
+         FROM nm_dns_logs
+         WHERE user_id IS NULL
+         ORDER BY queried_at DESC
+         LIMIT $1`,
+        [limit],
+      )
+
+  if (rows.length === 0) return 0
+
+  const cache = new Map<string, MatchedUser | null>()
+  let updated = 0
+
+  for (const row of rows) {
+    const ip = normalizeIp(row.client_ip)
+    if (!ip) continue
+    const ts = new Date(row.queried_at).getTime()
+    const bucket = Number.isFinite(ts) ? Math.floor(ts / (5 * 60_000)) : 0
+    const cacheKey = `${ip}|${bucket}`
+
+    let matched: MatchedUser | null
+    if (cache.has(cacheKey)) {
+      matched = cache.get(cacheKey)!
+    } else {
+      matched = await correlateIpToUser(db, ip, row.queried_at)
+      cache.set(cacheKey, matched)
+    }
+
+    if (!matched) continue
+
+    const res = await db.execute(
+      `UPDATE nm_dns_logs
+       SET user_id = $1, username = $2, role_id = $3, vlan_id = $4
+       WHERE id = $5 AND user_id IS NULL`,
+      [matched.user_id, matched.username, matched.role_id, matched.vlan_id, row.id],
+    )
+    updated += res.rowCount
+  }
+
+  return updated
 }
 
 const DEMO_ALLOWED_DOMAINS = [
@@ -267,12 +402,29 @@ export async function syncAdGuardQueryLogs(
   synced: number
   skipped: number
   totalFetched: number
+  mapped: number
+  unmapped: number
+  backfilled: number
   source: 'adguard' | 'demo'
   error?: string
 }> {
   if (env.demoMode) {
     const inserted = await generateDemoDnsBurst(db, 14)
-    return { synced: inserted, skipped: 0, totalFetched: inserted, source: 'demo' }
+    adguardSyncState.lastSyncAt = new Date().toISOString()
+    adguardSyncState.lastError = null
+    adguardSyncState.lastFetched = inserted
+    adguardSyncState.lastSynced = inserted
+    adguardSyncState.lastMapped = inserted
+    adguardSyncState.lastUnmapped = 0
+    return {
+      synced: inserted,
+      skipped: 0,
+      totalFetched: inserted,
+      mapped: inserted,
+      unmapped: 0,
+      backfilled: 0,
+      source: 'demo',
+    }
   }
 
   const settings = await getRuntimeSettings(db)
@@ -287,12 +439,18 @@ export async function syncAdGuardQueryLogs(
       },
     )
     if (!res.ok) {
+      const errorMsg = `AdGuard API HTTP ${res.status}`
+      adguardSyncState.lastSyncAt = new Date().toISOString()
+      adguardSyncState.lastError = errorMsg
       return {
         synced: 0,
         skipped: 0,
         totalFetched: 0,
+        mapped: 0,
+        unmapped: 0,
+        backfilled: 0,
         source: 'adguard',
-        error: `AdGuard API HTTP ${res.status}`,
+        error: errorMsg,
       }
     }
 
@@ -300,10 +458,12 @@ export async function syncAdGuardQueryLogs(
     const items = payload.data ?? []
     let synced = 0
     let skipped = 0
+    let mapped = 0
+    let unmapped = 0
 
     for (const item of items) {
       const domain = item.question?.name?.replace(/\.$/, '').toLowerCase()
-      const clientIp = item.client
+      const clientIp = normalizeIp(item.client)
       const queriedAt = item.time ? new Date(item.time).toISOString() : new Date().toISOString()
       if (!domain || !clientIp) {
         skipped++
@@ -318,12 +478,19 @@ export async function syncAdGuardQueryLogs(
       const externalKey = sha256(`${queriedAt}|${clientIp}|${domain}|${queryType}|${reason}`)
 
       const matched = await correlateIpToUser(db, clientIp, queriedAt)
+      if (matched) mapped++
+      else unmapped++
 
       const insertRes = await db.execute(
         `INSERT INTO nm_dns_logs
           (external_key, queried_at, client_ip, user_id, username, role_id, vlan_id, domain, query_type, status, reason, rule, elapsed_ms)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (external_key) DO NOTHING`,
+         ON CONFLICT (external_key) DO UPDATE SET
+           user_id = EXCLUDED.user_id,
+           username = EXCLUDED.username,
+           role_id = EXCLUDED.role_id,
+           vlan_id = EXCLUDED.vlan_id
+         WHERE nm_dns_logs.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL`,
         [
           externalKey,
           queriedAt,
@@ -345,14 +512,37 @@ export async function syncAdGuardQueryLogs(
       else skipped++
     }
 
-    return { synced, skipped, totalFetched: items.length, source: 'adguard' }
+    const backfilled = await backfillUnmappedDnsLogs(db)
+
+    adguardSyncState.lastSyncAt = new Date().toISOString()
+    adguardSyncState.lastError = null
+    adguardSyncState.lastFetched = items.length
+    adguardSyncState.lastSynced = synced
+    adguardSyncState.lastMapped = mapped
+    adguardSyncState.lastUnmapped = unmapped
+
+    return {
+      synced,
+      skipped,
+      totalFetched: items.length,
+      mapped,
+      unmapped,
+      backfilled,
+      source: 'adguard',
+    }
   } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : 'Koneksi AdGuard API gagal'
+    adguardSyncState.lastSyncAt = new Date().toISOString()
+    adguardSyncState.lastError = errorMsg
     return {
       synced: 0,
       skipped: 0,
       totalFetched: 0,
+      mapped: 0,
+      unmapped: 0,
+      backfilled: 0,
       source: 'adguard',
-      error: err instanceof Error ? err.message : 'Koneksi AdGuard API gagal',
+      error: errorMsg,
     }
   }
 }

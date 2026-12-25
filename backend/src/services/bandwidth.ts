@@ -2,11 +2,13 @@ import crypto from 'node:crypto'
 import type { DbClient } from '../db/index.js'
 import { toNumber } from '../types.js'
 import { generateDemoDnsBurst } from './adguard.js'
+import { lookupIpByMac, normalizeIp } from './mikrotik.js'
 
 interface ActiveSessionJoin {
   acctuniqueid: string
   username: string
   framedipaddress: string | null
+  callingstationid: string | null
   acctsessiontime: number | null
   acctinputoctets: number | null
   acctoutputoctets: number | null
@@ -20,11 +22,11 @@ interface ActiveSessionJoin {
  */
 export async function sampleBandwidth(db: DbClient): Promise<number> {
   const active = await db.query<ActiveSessionJoin>(
-    `SELECT a.acctuniqueid, a.username, a.framedipaddress, a.acctsessiontime,
+    `SELECT a.acctuniqueid, a.username, a.framedipaddress, a.callingstationid, a.acctsessiontime,
             a.acctinputoctets, a.acctoutputoctets,
             u.role_id, r.vlan_id
      FROM radacct a
-     LEFT JOIN nm_users u ON u.email = a.username
+     LEFT JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
      LEFT JOIN nm_roles r ON r.id = u.role_id
      WHERE a.acctstoptime IS NULL AND a.username IS NOT NULL`,
   )
@@ -78,8 +80,9 @@ export async function sampleBandwidth(db: DbClient): Promise<number> {
       ],
     )
 
-    if (s.framedipaddress) {
-      await db.execute(`UPDATE nm_users SET last_ip = $1 WHERE email = $2`, [s.framedipaddress, s.username])
+    const effectiveIp = normalizeIp(s.framedipaddress) || (await lookupIpByMac(db, s.callingstationid))
+    if (effectiveIp) {
+      await db.execute(`UPDATE nm_users SET last_ip = $1 WHERE LOWER(email) = LOWER($2)`, [effectiveIp, s.username])
     }
 
     sampled++
@@ -93,11 +96,11 @@ export async function sampleBandwidth(db: DbClient): Promise<number> {
  */
 export async function demoTrafficTick(db: DbClient): Promise<{ sessionsUpdated: number; dnsAdded: number }> {
   const active = await db.query<ActiveSessionJoin>(
-    `SELECT a.acctuniqueid, a.username, a.framedipaddress, a.acctsessiontime,
+    `SELECT a.acctuniqueid, a.username, a.framedipaddress, a.callingstationid, a.acctsessiontime,
             a.acctinputoctets, a.acctoutputoctets,
             u.role_id, r.vlan_id
      FROM radacct a
-     LEFT JOIN nm_users u ON u.email = a.username
+     LEFT JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
      LEFT JOIN nm_roles r ON r.id = u.role_id
      WHERE a.acctstoptime IS NULL AND a.username IS NOT NULL`,
   )

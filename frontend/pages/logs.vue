@@ -65,6 +65,25 @@
       </div>
     </div>
 
+    <div
+      v-if="summary?.syncState?.lastError"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800"
+    >
+      <span><strong>Error sinkronisasi AdGuard:</strong> {{ summary.syncState.lastError }}</span>
+      <NuxtLink to="/settings" class="font-semibold underline hover:text-rose-950">Pengaturan AdGuard</NuxtLink>
+    </div>
+
+    <div
+      v-if="summary && summary.unmappedQueries > 0"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"
+    >
+      <span>
+        <strong>{{ summary.unmappedQueries }} query DNS belum terpetakan ke user.</strong>
+        Aktifkan sinkronisasi DHCP/ARP MikroTik (untuk LAN 802.1X) atau gunakan chain <code class="font-mono-num">pre-hotspot</code> di RB3011.
+      </span>
+      <NuxtLink to="/settings" class="font-semibold underline hover:text-amber-950">Buka Pengaturan</NuxtLink>
+    </div>
+
     <p v-if="syncMessage" class="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-800">
       {{ syncMessage }}
     </p>

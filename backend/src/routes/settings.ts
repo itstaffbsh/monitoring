@@ -2,8 +2,9 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { env } from '../config.js'
 import { getDb } from '../db/index.js'
-import { getAdGuardStatus } from '../services/adguard.js'
+import { backfillUnmappedDnsLogs, getAdGuardStatus } from '../services/adguard.js'
 import { demoTrafficTick } from '../services/bandwidth.js'
+import { syncMikrotikLeases, testMikrotikApi } from '../services/mikrotik.js'
 import { sendCoaDisconnect } from '../services/radius.js'
 import { getRuntimeSettings, setSetting } from '../services/settings.js'
 import type { AppVariables } from '../types.js'
@@ -17,6 +18,11 @@ const updateSettingsSchema = z.object({
   mikrotikNasIp: z.string().trim().min(7).max(45).optional(),
   mikrotikRadiusSecret: z.string().max(120).optional(),
   mikrotikCoaPort: z.coerce.number().int().min(1).max(65535).optional(),
+  mikrotikApiEnabled: z.boolean().optional(),
+  mikrotikApiUrl: z.string().trim().url('Format URL MikroTik REST API tidak valid').optional().or(z.literal('')),
+  mikrotikApiUsername: z.string().trim().max(80).optional(),
+  mikrotikApiPassword: z.string().max(120).optional(),
+  mikrotikApiInsecureTls: z.boolean().optional(),
 })
 
 export const settingsRoutes = new Hono<{ Variables: AppVariables }>()
@@ -34,6 +40,11 @@ settingsRoutes.get('/', async (c) => {
       mikrotikNasIp: s.mikrotikNasIp,
       hasRadiusSecret: Boolean(s.mikrotikRadiusSecret),
       mikrotikCoaPort: s.mikrotikCoaPort,
+      mikrotikApiEnabled: s.mikrotikApiEnabled,
+      mikrotikApiUrl: s.mikrotikApiUrl,
+      mikrotikApiUsername: s.mikrotikApiUsername,
+      hasMikrotikApiPassword: Boolean(s.mikrotikApiPassword),
+      mikrotikApiInsecureTls: s.mikrotikApiInsecureTls,
       demoMode: env.demoMode,
       dbDriver: env.dbDriver,
     },
@@ -67,6 +78,21 @@ settingsRoutes.put('/', async (c) => {
   }
   if (d.mikrotikCoaPort !== undefined) {
     await setSetting(db, 'mikrotik_coa_port', String(d.mikrotikCoaPort))
+  }
+  if (d.mikrotikApiEnabled !== undefined) {
+    await setSetting(db, 'mikrotik_api_enabled', String(d.mikrotikApiEnabled))
+  }
+  if (d.mikrotikApiUrl !== undefined) {
+    await setSetting(db, 'mikrotik_api_url', d.mikrotikApiUrl)
+  }
+  if (d.mikrotikApiUsername !== undefined) {
+    await setSetting(db, 'mikrotik_api_username', d.mikrotikApiUsername)
+  }
+  if (d.mikrotikApiPassword !== undefined && d.mikrotikApiPassword !== '') {
+    await setSetting(db, 'mikrotik_api_password', d.mikrotikApiPassword)
+  }
+  if (d.mikrotikApiInsecureTls !== undefined) {
+    await setSetting(db, 'mikrotik_api_insecure_tls', String(d.mikrotikApiInsecureTls))
   }
 
   return c.json({ message: 'Pengaturan berhasil disimpan.' })
@@ -110,6 +136,37 @@ settingsRoutes.post('/test-coa', async (c) => {
       result.code === 42
         ? 'Berhasil! MikroTik merespons Disconnect-NAK artinya UDP 3799 & RADIUS secret cocok.'
         : result.message,
+  })
+})
+
+settingsRoutes.post('/test-mikrotik', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    mikrotikApiUrl?: string
+    mikrotikApiUsername?: string
+    mikrotikApiPassword?: string
+    mikrotikApiInsecureTls?: boolean
+  }
+  const db = getDb()
+  const result = await testMikrotikApi(db, {
+    url: body.mikrotikApiUrl || undefined,
+    username: body.mikrotikApiUsername || undefined,
+    password: body.mikrotikApiPassword || undefined,
+    insecureTls: body.mikrotikApiInsecureTls,
+  })
+  return c.json(result, result.connected ? 200 : 502)
+})
+
+settingsRoutes.post('/sync-mikrotik-leases', async (c) => {
+  const db = getDb()
+  const leaseRes = await syncMikrotikLeases(db, true)
+  const backfilledDns = await backfillUnmappedDnsLogs(db)
+  if (leaseRes.error && leaseRes.synced === 0) {
+    return c.json({ ...leaseRes, backfilledDns, message: `Sinkronisasi MikroTik gagal: ${leaseRes.error}` }, 502)
+  }
+  return c.json({
+    ...leaseRes,
+    backfilledDns,
+    message: `Sinkronisasi selesai: ${leaseRes.dhcpCount} lease DHCP & ${leaseRes.arpCount} ARP tersimpan, ${backfilledDns} log DNS lama berhasil dipetakan.${leaseRes.error ? ` (Catatan: ${leaseRes.error})` : ''}`,
   })
 })
 

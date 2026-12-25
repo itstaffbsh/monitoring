@@ -182,10 +182,12 @@ add list=INTERNAL-NETS address=192.168.88.0/24 comment="Emergency Off-Bridge eth
 # (10.71.33.x / 10.50.22.x / 192.168.22.x) sesuai Framed-IP-Address di radacct!
 add chain=srcnat out-interface-list=WAN action=masquerade comment="NAT Internet Only"
 
-# Paksa semua query DNS port 53 dari user Hotspot YANG SUDAH LOGIN menuju AdGuard Home
-add chain=dstnat in-interface=vlan50-access hotspot=auth protocol=udp dst-port=53 src-address=!10.71.32.10 \
+# Paksa semua query DNS port 53 dari user Hotspot YANG SUDAH LOGIN menuju AdGuard Home.
+# WAJIB pakai chain=pre-hotspot (bukan dstnat) agar DNS proxy dinamis Hotspot (port 64872)
+# tidak membajak query DNS user yang sudah login dan menyamarkan IP client menjadi IP router!
+add chain=pre-hotspot in-interface=vlan50-access hotspot=auth protocol=udp dst-port=53 src-address=!10.71.32.10 \
     action=dst-nat to-addresses=10.71.32.10 to-ports=53 comment="Force DNS UDP Auth -> AdGuard"
-add chain=dstnat in-interface=vlan50-access hotspot=auth protocol=tcp dst-port=53 src-address=!10.71.32.10 \
+add chain=pre-hotspot in-interface=vlan50-access hotspot=auth protocol=tcp dst-port=53 src-address=!10.71.32.10 \
     action=dst-nat to-addresses=10.71.32.10 to-ports=53 comment="Force DNS TCP Auth -> AdGuard"
 
 /ip/firewall/filter
@@ -205,8 +207,9 @@ add chain=input in-interface=vlan50-access action=drop comment="Drop Other Input
 # --- FORWARD CHAIN ---
 add chain=forward connection-state=established,related action=accept comment="Forward Established"
 
-# Blokir DNS-over-TLS (port 853) agar client tidak mem-bypass AdGuard Home
+# Blokir DNS-over-TLS (TCP 853) & DNS-over-QUIC (UDP 853) agar client tidak mem-bypass AdGuard Home
 add chain=forward in-interface=vlan50-access protocol=tcp dst-port=853 action=drop comment="Block DoT Bypass"
+add chain=forward in-interface=vlan50-access protocol=udp dst-port=853 action=drop comment="Block DoQ Bypass"
 
 # Izinkan user Hotspot yang sudah terautentikasi mengakses AdGuard Home DNS
 add chain=forward in-interface=vlan50-access hotspot=auth dst-address=10.71.32.10 protocol=udp dst-port=53 action=accept comment="Allow AdGuard DNS UDP (Auth)"
@@ -248,6 +251,12 @@ set bridge-lan vlan-filtering=yes
 # ------------------------------------------------------------------------------
 /system/logging
 add topics=radius,debug action=memory prefix=RADIUS
+
+# ------------------------------------------------------------------------------
+# 9. (Opsional) User REST API RouterOS v7 untuk Sync IP/MAC & Force Disconnect
+# ------------------------------------------------------------------------------
+# /user/group add name=netmonitor-rest policy=read,write,api,rest-api
+# /user add name=netmonitor group=netmonitor-rest password=GantiPasswordKuat address=10.71.32.10/32
 
 # ------------------------------------------------------------------------------
 # PERINTAH VERIFIKASI (jalankan di Terminal RouterOS v7):

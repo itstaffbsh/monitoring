@@ -9,12 +9,15 @@ import { seedDatabase } from './db/seed.js'
 import { requireAuth } from './middleware/auth.js'
 import { authRoutes } from './routes/auth.js'
 import { dashboardRoutes } from './routes/dashboard.js'
+import { integrationRoutes } from './routes/integrations.js'
 import { logRoutes } from './routes/logs.js'
 import { roleRoutes } from './routes/roles.js'
 import { settingsRoutes } from './routes/settings.js'
 import { userRoutes } from './routes/users.js'
 import { syncAdGuardQueryLogs } from './services/adguard.js'
 import { demoTrafficTick, sampleBandwidth } from './services/bandwidth.js'
+import { syncMikrotikLeases } from './services/mikrotik.js'
+import { getRuntimeSettings } from './services/settings.js'
 import type { AppVariables } from './types.js'
 
 const app = new Hono<{ Variables: AppVariables }>()
@@ -55,6 +58,7 @@ app.get('/api/health', (c) => {
 })
 
 app.route('/api/auth', authRoutes)
+app.route('/api/integrations', integrationRoutes)
 
 // Proteksi semua route monitoring & manajemen dengan JWT
 app.use('/api/dashboard/*', requireAuth)
@@ -78,17 +82,40 @@ async function main() {
   await seedDatabase(db)
 
   let server: ReturnType<typeof serve> | null = null
+  let stopped = false
+  let syncTimer: NodeJS.Timeout | null = null
   const timers: NodeJS.Timeout[] = []
 
-  // Worker sinkronisasi AdGuard querylog periodik (hanya aktif saat mode produksi)
+  // Worker dinamis sinkronisasi MikroTik DHCP/ARP & AdGuard querylog (hanya mode produksi)
   if (!env.demoMode) {
-    timers.push(
-      setInterval(() => {
-        syncAdGuardQueryLogs(db, 300).catch((err) => {
-          console.warn('[worker:adguard]', err instanceof Error ? err.message : err)
-        })
-      }, env.adguardSyncIntervalSec * 1000),
-    )
+    const runSyncCycle = async () => {
+      if (stopped) return
+      let nextIntervalSec = env.adguardSyncIntervalSec
+      try {
+        const settings = await getRuntimeSettings(db)
+        nextIntervalSec = Math.max(10, settings.adguardSyncIntervalSec)
+
+        if (settings.mikrotikApiEnabled) {
+          const leaseRes = await syncMikrotikLeases(db)
+          if (leaseRes.error) {
+            console.warn('[worker:mikrotik]', leaseRes.error)
+          }
+        }
+
+        const dnsRes = await syncAdGuardQueryLogs(db, 300)
+        if (dnsRes.error) {
+          console.warn('[worker:adguard]', dnsRes.error)
+        }
+      } catch (err) {
+        console.warn('[worker:sync]', err instanceof Error ? err.message : err)
+      } finally {
+        if (!stopped) {
+          syncTimer = setTimeout(runSyncCycle, nextIntervalSec * 1000)
+        }
+      }
+    }
+
+    syncTimer = setTimeout(runSyncCycle, 3_000)
   }
 
   // Worker sampling bandwidth per 60 detik (di DEMO_MODE juga menaikkan counter simulasi)
@@ -115,6 +142,8 @@ async function main() {
 
   const shutdown = async () => {
     console.log('\n[NetMonitor API] Shutting down...')
+    stopped = true
+    if (syncTimer) clearTimeout(syncTimer)
     for (const t of timers) clearInterval(t)
     server?.close()
     await closeDb()
