@@ -20,9 +20,12 @@ services:
       - netmonitor
 
   freeradius:
-    image: freeradius/freeradius-server:latest-alpine
+    build:
+      context: ./infra/freeradius
+      dockerfile: Dockerfile
     container_name: netmonitor-freeradius
     restart: unless-stopped
+    command: ["-f", "-l", "stdout"]
     depends_on:
       postgres:
         condition: service_healthy

@@ -27,8 +27,9 @@ sql {
 
     # Wajib agar atribut Dynamic VLAN (radgroupreply) ikut terbaca
     read_groups = yes
-    # Membaca daftar NAS tambahan dari tabel `nas` di PostgreSQL
-    read_clients = yes
+    # NAS client (termasuk MikroTik RB3011) dikelola melalui clients.conf
+    # agar tidak bentrok (Failed to add duplicate client) dengan tabel `nas` di PostgreSQL.
+    read_clients = no
     client_table = "nas"
 
     group_attribute = "SQL-Group"

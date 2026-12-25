@@ -286,15 +286,15 @@ Pastikan pada `/ip/hotspot/host/print`:
 Dan pada `/ip/firewall/address-list/print where dynamic=yes`, IP user masuk ke `vlan-mgmt`, `vlan-bod`, atau `vlan-guest` sesuai Role-nya.
 
 ### B. Debug FreeRADIUS Secara Langsung
+Gunakan `docker compose` agar memakai image hasil build yang sudah menyertakan `libpq`:
 ```bash
-docker stop netmonitor-freeradius
-docker run --rm -it --network netmonitor_netmonitor \
-  -v $(pwd)/infra/freeradius/clients.conf:/etc/raddb/clients.conf:ro \
-  -v $(pwd)/infra/freeradius/mods-enabled/sql:/etc/raddb/mods-enabled/sql:ro \
-  -v $(pwd)/infra/freeradius/mods-enabled/eap:/etc/raddb/mods-enabled/eap:ro \
-  -v $(pwd)/infra/freeradius/sites-enabled/default:/etc/raddb/sites-enabled/default:ro \
-  -v $(pwd)/infra/freeradius/sites-enabled/inner-tunnel:/etc/raddb/sites-enabled/inner-tunnel:ro \
-  freeradius/freeradius-server:latest-alpine -X
+cd /opt/netmonitor
+docker compose stop freeradius
+docker compose run --rm freeradius -X
+```
+Setelah selesai debugging, tekan `Ctrl+C` lalu nyalakan kembali service normal:
+```bash
+docker compose start freeradius
 ```
 
 ### C. Periksa Tabel `radacct` di PostgreSQL
