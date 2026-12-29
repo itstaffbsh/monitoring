@@ -90,8 +90,14 @@ add bridge=bridge-lan vlan-ids=50 tagged=bridge-lan,ether2 untagged=ether4,ether
 # 3. IP Address, DNS Router, IP Pools (Dynamic Framed-Pool) & DHCP Server
 # ------------------------------------------------------------------------------
 /ip/address
-add address=10.71.32.1/24  interface=vlan10-mgmt   comment="GW VLAN 10 Infra (Server & AP)"
-add address=172.16.50.1/24 interface=vlan50-access comment="GW VLAN 50 Gerbang Hotspot"
+add address=10.71.32.1/24   interface=vlan10-mgmt   comment="GW VLAN 10 Infra (Server & AP)"
+add address=172.16.50.1/24  interface=vlan50-access comment="GW VLAN 50 Gerbang Hotspot"
+# WAJIB: IP gateway sekunder pada vlan50-access untuk setiap subnet Framed-Pool
+# agar paket balasan internet & AdGuard ke to-address (1:1 NAT) punya connected
+# route kembali ke vlan50-access (tanpa ini, Tx Rate = 0 bps / tidak ada internet!).
+add address=10.71.33.1/24   interface=vlan50-access comment="GW Pool Role MGMT (pool-vlan10)"
+add address=10.50.22.1/24   interface=vlan50-access comment="GW Pool Role BOD (pool-vlan20)"
+add address=192.168.22.1/24 interface=vlan50-access comment="GW Pool Role Guest (pool-vlan99)"
 
 /ip/dns
 set servers=10.71.32.10 allow-remote-requests=yes
@@ -232,6 +238,7 @@ add chain=forward in-interface=vlan50-access hotspot=auth src-address-list=vlan-
 
 # Template menambah Role kustom di masa depan (mis. pool-vlan40 & address-list vlan-staff):
 # /ip/pool add name=pool-vlan40 ranges=10.50.40.10-10.50.40.240
+# /ip/address add address=10.50.40.1/24 interface=vlan50-access comment="GW Pool Role Staff (pool-vlan40)"
 # /ip/firewall/address-list add list=INTERNAL-NETS address=10.50.40.0/24 comment="Pool Role Staff"
 # /ip/firewall/filter add chain=forward in-interface=vlan50-access hotspot=auth src-address-list=vlan-staff dst-address-list=INTERNAL-NETS action=drop place-before=[find comment="BLOCK All Other Hotspot Traffic"]
 # /ip/firewall/filter add chain=forward in-interface=vlan50-access hotspot=auth src-address-list=vlan-staff out-interface-list=WAN action=accept place-before=[find comment="BLOCK All Other Hotspot Traffic"]

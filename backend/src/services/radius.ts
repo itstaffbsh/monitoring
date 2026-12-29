@@ -211,12 +211,13 @@ function parseRadiusAttributes(msg: Buffer): { errorCause?: number; replyMessage
 }
 
 export interface CoaDisconnectPacketParams {
-  nasIp: string
+  nasIp?: string | null
   secret: string
   username: string
   acctSessionId?: string | null
   framedIp?: string | null
   callingStationId?: string | null
+  includeNasIp?: boolean
   includeMessageAuthenticator?: boolean
   identifier?: number
 }
@@ -224,10 +225,12 @@ export interface CoaDisconnectPacketParams {
 export function buildCoaDisconnectPacket(params: CoaDisconnectPacketParams): Buffer {
   const attrs: Buffer[] = [encodeAttr(1, Buffer.from(params.username, 'utf8'))] // User-Name (1)
 
-  const normNasIp = normalizeIp(params.nasIp)
-  if (normNasIp) {
-    const nasAttr = encodeIpAttr(4, normNasIp) // NAS-IP-Address (4)
-    if (nasAttr) attrs.push(nasAttr)
+  if (params.includeNasIp !== false) {
+    const normNasIp = normalizeIp(params.nasIp)
+    if (normNasIp) {
+      const nasAttr = encodeIpAttr(4, normNasIp) // NAS-IP-Address (4)
+      if (nasAttr) attrs.push(nasAttr)
+    }
   }
 
   const normFramedIp = normalizeIp(params.framedIp)
@@ -300,6 +303,7 @@ export async function sendCoaDisconnect(params: {
   acctSessionId?: string | null
   framedIp?: string | null
   callingStationId?: string | null
+  includeNasIp?: boolean
   includeMessageAuthenticator?: boolean
   timeoutMs?: number
 }): Promise<CoaResult> {
@@ -498,6 +502,40 @@ export async function disconnectUserSessions(
           callingStationId: null,
         })
         messages.push(`Retry CoA (tanpa Calling-Station-Id): ${res.message}`)
+      }
+
+      if (!res.ack && framedIp) {
+        // Retry 2: minimal Hotspot CoA (User-Name + Framed-IP-Address saja, dengan Message-Authenticator)
+        coaAttempted++
+        res = await sendCoaDisconnect({
+          nasIp: targetNasIp,
+          secret: settings.mikrotikRadiusSecret,
+          port: settings.mikrotikCoaPort,
+          username: s.username || email,
+          acctSessionId: null,
+          framedIp,
+          callingStationId: null,
+          includeNasIp: false,
+          includeMessageAuthenticator: true,
+        })
+        messages.push(`Retry CoA (minimal Hotspot + Msg-Auth): ${res.message}`)
+      }
+
+      if (!res.ack) {
+        // Retry 3: tanpa Message-Authenticator (beberapa versi RouterOS menolak attr 80 dengan NAK 406 / timeout)
+        coaAttempted++
+        res = await sendCoaDisconnect({
+          nasIp: targetNasIp,
+          secret: settings.mikrotikRadiusSecret,
+          port: settings.mikrotikCoaPort,
+          username: s.username || email,
+          acctSessionId: s.acctsessionid,
+          framedIp,
+          callingStationId: null,
+          includeNasIp: false,
+          includeMessageAuthenticator: false,
+        })
+        messages.push(`Retry CoA (tanpa Msg-Auth / NAS-IP): ${res.message}`)
       }
 
       if (res.ack) {

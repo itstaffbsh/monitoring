@@ -141,7 +141,7 @@ async function mikrotikRequest<T>(opts: {
   username: string
   password: string
   insecureTls: boolean
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'DELETE'
   path: string
   body?: unknown
   timeoutMs?: number
@@ -409,6 +409,32 @@ export interface MikrotikApiDisconnectResult {
   error?: string
 }
 
+async function removeMikrotikResource(
+  reqOpts: {
+    url: string
+    username: string
+    password: string
+    insecureTls: boolean
+  },
+  basePath: string,
+  id: string,
+): Promise<void> {
+  try {
+    await mikrotikRequest({
+      ...reqOpts,
+      method: 'POST',
+      path: `${basePath}/remove`,
+      body: { '.id': id },
+    })
+  } catch {
+    await mikrotikRequest({
+      ...reqOpts,
+      method: 'DELETE',
+      path: `${basePath}/${encodeURIComponent(id)}`,
+    })
+  }
+}
+
 export async function forceDisconnectOnMikrotikApi(
   db: DbClient,
   target: {
@@ -466,12 +492,7 @@ export async function forceDisconnectOnMikrotikApi(
           (entryMac !== null && targetMacs.has(entryMac))
         if (!matched) continue
 
-        await mikrotikRequest({
-          ...reqOpts,
-          method: 'POST',
-          path: '/rest/interface/dot1x/server/active/remove',
-          body: { '.id': entryId },
-        })
+        await removeMikrotikResource(reqOpts, '/rest/interface/dot1x/server/active', entryId)
         disconnectedDot1x++
         if (entryMac) targetMacs.add(entryMac)
       }
@@ -503,12 +524,7 @@ export async function forceDisconnectOnMikrotikApi(
           (entryIp !== null && targetIps.has(entryIp))
         if (!matched) continue
 
-        await mikrotikRequest({
-          ...reqOpts,
-          method: 'POST',
-          path: '/rest/ip/hotspot/active/remove',
-          body: { '.id': entryId },
-        })
+        await removeMikrotikResource(reqOpts, '/rest/ip/hotspot/active', entryId)
         disconnectedHotspot++
         if (entryMac) targetMacs.add(entryMac)
         if (entryIp) targetIps.add(entryIp)
@@ -541,12 +557,7 @@ export async function forceDisconnectOnMikrotikApi(
           (entryToIp !== null && targetIps.has(entryToIp))
         if (!matched) continue
 
-        await mikrotikRequest({
-          ...reqOpts,
-          method: 'POST',
-          path: '/rest/ip/hotspot/host/remove',
-          body: { '.id': entryId },
-        })
+        await removeMikrotikResource(reqOpts, '/rest/ip/hotspot/host', entryId)
         removedHotspotHosts++
       }
       if (removedHotspotHosts > 0) {
@@ -785,6 +796,50 @@ interface MikrotikFirewallNatRow {
   disabled?: string | boolean
 }
 
+interface MikrotikIpAddressRow {
+  address?: string
+  network?: string
+  interface?: string
+  disabled?: string | boolean
+}
+
+interface MikrotikRadiusIncomingRow {
+  accept?: string | boolean
+  port?: string | number
+}
+
+function parseIpv4ToUint(ip: string): number | null {
+  const parts = ip.trim().split('.')
+  if (parts.length !== 4) return null
+  let val = 0
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null
+    const n = Number(p)
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null
+    val = ((val << 8) | n) >>> 0
+  }
+  return val >>> 0
+}
+
+function ipInCidr(ip: string, cidr: string): boolean {
+  const [netStr, prefixStr] = cidr.trim().split('/')
+  if (!netStr || prefixStr === undefined || !/^\d+$/.test(prefixStr)) return false
+  const prefix = Number(prefixStr)
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false
+  const ipNum = parseIpv4ToUint(ip)
+  const netNum = parseIpv4ToUint(netStr)
+  if (ipNum === null || netNum === null) return false
+  const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0)
+  return (ipNum & mask) === (netNum & mask)
+}
+
+function extractFirstIpFromPoolRange(ranges?: string | null): string | null {
+  if (!ranges) return null
+  const firstSegment = ranges.split(',')[0]?.trim() || ''
+  const firstIp = firstSegment.split('-')[0]?.trim() || ''
+  return parseIpv4ToUint(firstIp) !== null ? firstIp : null
+}
+
 export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1xDiagnosticResult> {
   const settings = await getRuntimeSettings(db)
   const reqOpts = {
@@ -845,6 +900,16 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     }
   }
 
+  async function safeGetObject<T>(label: string, path: string): Promise<T | null> {
+    try {
+      const res = await mikrotikRequest<T>({ ...reqOpts, path })
+      return res && typeof res === 'object' && !Array.isArray(res) ? res : null
+    } catch (err) {
+      errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`)
+      return null
+    }
+  }
+
   const [
     bridgesRaw,
     bridgePortsRaw,
@@ -854,6 +919,8 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     dot1xServersRaw,
     dot1xActiveRaw,
     ipPoolsRaw,
+    ipAddressesRaw,
+    radiusIncomingRaw,
     hotspotServersRaw,
     hotspotProfilesRaw,
     hotspotUserProfilesRaw,
@@ -869,6 +936,8 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     safeGet<MikrotikDot1xServerRow>('dot1x-server', '/rest/interface/dot1x/server'),
     safeGet<MikrotikDot1xActiveRow>('dot1x-active', '/rest/interface/dot1x/server/active'),
     safeGet<MikrotikIpPoolRow>('ip-pool', '/rest/ip/pool'),
+    safeGet<MikrotikIpAddressRow>('ip-address', '/rest/ip/address'),
+    safeGetObject<MikrotikRadiusIncomingRow>('radius-incoming', '/rest/radius/incoming'),
     safeGet<MikrotikHotspotServerRow>('hotspot', '/rest/ip/hotspot'),
     safeGet<MikrotikHotspotProfileRow>('hotspot-profile', '/rest/ip/hotspot/profile'),
     safeGet<MikrotikHotspotUserProfileRow>('hotspot-user-profile', '/rest/ip/hotspot/user/profile'),
@@ -885,8 +954,10 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     dhcpServersRaw.length > 0 ||
     dot1xServersRaw.length > 0 ||
     ipPoolsRaw.length > 0 ||
+    ipAddressesRaw.length > 0 ||
+    radiusIncomingRaw !== null ||
     hotspotServersRaw.length > 0 ||
-    errors.length < 14
+    errors.length < 16
 
   if (!connected) {
     return {
@@ -1145,8 +1216,26 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
       })
     }
 
-    // 6. Cek konsistensi setiap Role (DB vs radgroupreply vs /ip/pool & firewall forward RB3011)
+    // 5B. Cek /radius/incoming untuk CoA Disconnect
+    if (radiusIncomingRaw && !isRouterOsTrue(radiusIncomingRaw.accept)) {
+      issues.push({
+        severity: 'warning',
+        title: 'RADIUS Incoming (CoA UDP 3799) belum aktif di RB3011',
+        detail: 'Tanpa /radius/incoming accept=yes, tombol Putus dari dashboard tidak bisa memutus sesi Hotspot melalui CoA.',
+        fix: '/radius/incoming set accept=yes port=3799',
+      })
+    }
+
+    // 6. Cek konsistensi setiap Role (DB vs radgroupreply vs /ip/pool, gateway IP sekunder & firewall forward RB3011)
     const hotspotIfaceSet = new Set(hotspotServers.map((h) => h.interface))
+    const primaryHsIface = hotspotServers[0]?.interface || 'vlan50-access'
+    const enabledIpAddresses = ipAddressesRaw.filter(
+      (a) => !isRouterOsTrue(a.disabled) && a.address && a.interface,
+    )
+    const hotspotInterfaceCidrs = enabledIpAddresses
+      .filter((a) => hotspotIfaceSet.has(String(a.interface)))
+      .map((a) => String(a.address))
+    const ipPoolRangeMap = new Map(ipPools.map((p) => [p.name, p.ranges]))
     const forwardRules = enabledFilters.filter((f) => String(f.chain || '').toLowerCase() === 'forward')
     const hotspotDropIdx = forwardRules.findIndex((f) => {
       const action = String(f.action || '').toLowerCase()
@@ -1211,6 +1300,18 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
           detail: `Pool yang saat ini tersedia di RB3011: ${activePoolsLabel}. Jika pool tidak ada, MikroTik gagal memberi IP to-address yang sesuai Role.`,
           fix: `/ip/pool add name=${ipPool} ranges=<ISI_RANGE_SUBNET>`,
         })
+      } else if (enabledIpAddresses.length > 0) {
+        const firstPoolIp = extractFirstIpFromPoolRange(ipPoolRangeMap.get(ipPool))
+        if (firstPoolIp && !hotspotInterfaceCidrs.some((cidr) => ipInCidr(firstPoolIp, cidr))) {
+          const octets = firstPoolIp.split('.')
+          const gwCandidate = `${octets[0]}.${octets[1]}.${octets[2]}.1/24`
+          issues.push({
+            severity: 'error',
+            title: `Subnet IP Pool "${ipPool}" belum memiliki IP Gateway pada interface Hotspot (${primaryHsIface})`,
+            detail: `Tanpa IP gateway sekunder pada ${primaryHsIface} yang mencakup subnet pool ${ipPool} (${firstPoolIp}), paket balasan internet & AdGuard ke to-address akan kembali keluar WAN (0.0.0.0/0), menyebabkan Tx = 0 bps (↓ 0 B), loading login terus menerus, dan tidak ada internet.`,
+            fix: `/ip/address add address=${gwCandidate} interface=${primaryHsIface} comment="GW Pool ${ipPool}"`,
+          })
+        }
       }
 
       if (!addrList) {

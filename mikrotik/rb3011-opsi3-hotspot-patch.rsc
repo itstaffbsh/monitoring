@@ -52,6 +52,30 @@
   add name=pool-vlan99 ranges=192.168.22.10-192.168.22.240
 }
 
+# 5B. WAJIB: Tambahkan IP gateway sekunder (.1/24) pada vlan50-access untuk setiap
+#     subnet Framed-Pool agar paket balasan ke to-address tidak looping ke WAN (Tx = 0 bps).
+:foreach pname in={"pool-vlan10";"pool-vlan20";"pool-vlan99"} do={
+  :local pid [/ip/pool find name=$pname]
+  :if ([:len $pid] > 0) do={
+    :local rng [/ip/pool get $pid ranges]
+    :local commaPos [:find $rng ","]
+    :local seg $rng
+    :if ([:typeof $commaPos] = "num") do={ :set seg [:pick $rng 0 $commaPos] }
+    :local dashPos [:find $seg "-"]
+    :local startIp $seg
+    :if ([:typeof $dashPos] = "num") do={ :set startIp [:pick $seg 0 $dashPos] }
+    :local d1 [:find $startIp "."]
+    :local d2 [:find $startIp "." ($d1 + 1)]
+    :local d3 [:find $startIp "." ($d2 + 1)]
+    :if ([:typeof $d3] = "num") do={
+      :local gw ([:pick $startIp 0 $d3] . ".1/24")
+      :if ([:len [/ip/address find interface=vlan50-access address=$gw]] = 0) do={
+        /ip/address add address=$gw interface=vlan50-access comment=("GW Pool " . $pname)
+      }
+    }
+  }
+}
+
 # 6. Pastikan Hotspot memakai address-pool=none & RADIUS accounting aktif.
 /ip/hotspot/profile
 :if ([:len [find name="hsprof-netmonitor"]] > 0) do={
