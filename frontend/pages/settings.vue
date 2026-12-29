@@ -110,7 +110,7 @@
             {{ syncingLeases ? 'Sinkron...' : 'Sync DHCP/ARP Sekarang' }}
           </button>
           <button class="btn-secondary text-xs" :disabled="diagnosingDot1x" @click="diagnoseDot1x">
-            {{ diagnosingDot1x ? 'Mendiagnosa...' : 'Diagnosa 802.1X & VLAN' }}
+            {{ diagnosingDot1x ? 'Mendiagnosa...' : 'Diagnosa RB3011 (Hotspot / 802.1X)' }}
           </button>
           <button class="btn-secondary text-xs" :disabled="resyncingRoles" @click="resyncRadiusRoles">
             {{ resyncingRoles ? 'Menyinkron...' : 'Resync Role → RADIUS' }}
@@ -170,8 +170,27 @@
 
       <div v-if="dot1xDiag" class="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="font-semibold text-slate-900">Hasil Diagnosa 802.1X, Bridge VLAN &amp; DHCP RB3011</p>
-          <span v-if="dot1xDiag.summary?.dhcpVlans?.length" class="font-mono-num text-[11px] text-slate-600">
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="font-semibold text-slate-900">Hasil Diagnosa MikroTik RB3011</p>
+            <span
+              :class="[
+                'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                diagModeMeta.className,
+              ]"
+            >
+              {{ diagModeMeta.label }}
+            </span>
+          </div>
+          <span
+            v-if="(dot1xDiag.mode === 'hotspot' || dot1xDiag.mode === 'mixed') && dot1xDiag.summary?.ipPools?.length"
+            class="font-mono-num text-[11px] text-slate-600"
+          >
+            IP Pool RB3011: {{ dot1xDiag.summary.ipPools.map((p: any) => p.name).join(', ') }}
+          </span>
+          <span
+            v-else-if="dot1xDiag.summary?.dhcpVlans?.length"
+            class="font-mono-num text-[11px] text-slate-600"
+          >
             DHCP VLAN aktif: {{ dot1xDiag.summary.dhcpVlans.map((d: any) => `${d.vlanId} (${d.interface})`).join(', ') }}
           </span>
         </div>
@@ -198,12 +217,25 @@
           </div>
         </div>
 
+        <div v-if="dot1xDiag.summary?.hotspotActive?.length" class="border-t border-slate-200 pt-2">
+          <p class="mb-1 font-semibold text-slate-800">Sesi Hotspot Aktif di RB3011:</p>
+          <div class="flex flex-wrap gap-1.5">
+            <span
+              v-for="(a, idx) in dot1xDiag.summary.hotspotActive"
+              :key="`hs-${idx}`"
+              class="rounded border border-emerald-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700"
+            >
+              {{ a.user }} • {{ a.address }} • {{ a.server }} • {{ a.uptime }}
+            </span>
+          </div>
+        </div>
+
         <div v-if="dot1xDiag.summary?.dot1xActive?.length" class="border-t border-slate-200 pt-2">
           <p class="mb-1 font-semibold text-slate-800">Sesi 802.1X Aktif di RB3011:</p>
           <div class="flex flex-wrap gap-1.5">
             <span
               v-for="(a, idx) in dot1xDiag.summary.dot1xActive"
-              :key="idx"
+              :key="`d1x-${idx}`"
               class="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700"
             >
               {{ a.interface }} • {{ a.username }} • VLAN {{ a.vlanId || '-' }} • {{ a.status }}
@@ -402,12 +434,20 @@ async function syncLeases() {
   }
 }
 
+const diagModeMeta = computed(() => {
+  const mode = dot1xDiag.value?.mode
+  if (mode === 'hotspot') return { label: 'Mode Hotspot Terpadu', className: 'bg-emerald-100 text-emerald-800' }
+  if (mode === 'dot1x') return { label: 'Mode 802.1X', className: 'bg-indigo-100 text-indigo-800' }
+  if (mode === 'mixed') return { label: 'Konflik: Hotspot + 802.1X', className: 'bg-rose-100 text-rose-800' }
+  return { label: 'Belum Aktif', className: 'bg-amber-100 text-amber-800' }
+})
+
 async function diagnoseDot1x() {
   diagnosingDot1x.value = true
   dot1xDiag.value = null
   dot1xDiagError.value = ''
   try {
-    const res = await request('/api/settings/diagnose-dot1x', { method: 'POST' })
+    const res = await request('/api/settings/diagnose-mikrotik', { method: 'POST' })
     dot1xDiag.value = res
   } catch (err: any) {
     dot1xDiagError.value = err.message

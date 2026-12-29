@@ -13,15 +13,19 @@
       </button>
     </div>
 
-    <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-      <strong>Penting untuk LAN 802.1X (<code class="font-mono-num">dot1x</code>):</strong>
-      Nilai <strong>VLAN ID</strong> (<code class="font-mono-num">Tunnel-Private-Group-Id</code>) pada setiap Role wajib sama
-      persis dengan VLAN + DHCP Server yang aktif di MikroTik RB3011 (mis. <code class="font-mono-num">1</code>,
-      <code class="font-mono-num">500</code>, <code class="font-mono-num">200</code> pada
-      <code class="font-mono-num">rb3011-ros7-generated.rsc</code>). Jika VLAN ID tidak cocok (mis. masih default
-      <code class="font-mono-num">10</code>/<code class="font-mono-num">20</code>/<code class="font-mono-num">99</code>),
-      user akan sukses <code class="font-mono-num">Access-Accept</code> di log dashboard tetapi mendapat IP
-      <code class="font-mono-num">169.254.x.x</code>.
+    <div class="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
+      <p>
+        <strong>Mode Hotspot Terpadu (Opsi 3 — <code class="font-mono-num">vlan50-access</code>):</strong>
+        Pada topologi 2 VLAN (<code class="font-mono-num">vlan10-mgmt</code> ID <code class="font-mono-num">10</code> &amp;
+        <code class="font-mono-num">vlan50-access</code> ID <code class="font-mono-num">50</code>),
+        <strong>VLAN ID (<code class="font-mono-num">10</code>, <code class="font-mono-num">20</code>, <code class="font-mono-num">99</code>) tidak perlu diubah ke <code class="font-mono-num">50</code>.</strong>
+        Yang wajib cocok dengan MikroTik RB3011 adalah <strong>MikroTik IP Pool (<code class="font-mono-num">Framed-Pool</code>)</strong>
+        (<code class="font-mono-num">pool-vlan10</code>, <code class="font-mono-num">pool-vlan20</code>, <code class="font-mono-num">pool-vlan99</code>)
+        dan <strong>MikroTik Address-List</strong> (<code class="font-mono-num">vlan-mgmt</code>, <code class="font-mono-num">vlan-bod</code>, <code class="font-mono-num">vlan-guest</code>).
+      </p>
+      <p class="mt-1 text-[11px] text-indigo-800/90">
+        Catatan: jika memakai mode 802.1X murni (<code class="font-mono-num">dot1x</code>) tanpa Hotspot, barulah VLAN ID setiap Role wajib cocok dengan VLAN + DHCP Server aktif di RB3011.
+      </p>
     </div>
 
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">

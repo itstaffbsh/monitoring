@@ -138,6 +138,9 @@ set accept=yes port=3799
 # WAJIB address-pool=none pada Hotspot server DAN user profile agar RouterOS
 # mengikuti atribut `Framed-Pool` dari FreeRADIUS untuk 1:1 NAT `to-address`.
 # JANGAN buat user lokal di /ip/hotspot/user dan JANGAN aktifkan mode `trial`!
+# JANGAN aktifkan /interface/dot1x/server pada ether4-ether9 saat memakai mode
+# Hotspot terpadu ini (vlan50-access); jika ISP memakai PPPoE tambahkan
+# interface pppoe-out1 ke /interface/list/member list=WAN.
 /ip/hotspot/profile
 add name=hsprof-netmonitor \
     hotspot-address=172.16.50.1 \

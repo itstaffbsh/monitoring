@@ -614,13 +614,31 @@ export interface Dot1xDiagnosticItem {
 
 export interface MikrotikDot1xDiagnosticResult {
   connected: boolean
+  mode: 'hotspot' | 'dot1x' | 'mixed' | 'none'
   issues: Dot1xDiagnosticItem[]
   summary: {
     bridges: Array<{ name: string; vlanFiltering: boolean; pvid: number }>
     dot1xPorts: Array<{ interface: string; authTypes: string; rejectVlanId?: string; edge?: string; pvid?: string; hw?: string }>
     dot1xActive: Array<{ interface: string; username: string; macAddress: string; vlanId: string; status: string }>
+    hotspotServers: Array<{ name: string; interface: string; addressPool: string; profile: string }>
+    hotspotActive: Array<{ user: string; address: string; macAddress: string; server: string; uptime: string }>
+    ipPools: Array<{ name: string; ranges: string }>
     dhcpVlans: Array<{ vlanId: number; interface: string; dhcpServer: string; pool: string }>
-    rolesCheck: Array<{ id: number; name: string; slug: string; vlanId: number; radiusVlanId: string | null; hasDhcpOnRouter: boolean; inBridgeVlan: boolean }>
+    rolesCheck: Array<{
+      id: number
+      name: string
+      slug: string
+      vlanId: number
+      radiusVlanId: string | null
+      hasDhcpOnRouter: boolean
+      inBridgeVlan: boolean
+      ipPool: string
+      addressList: string
+      radiusIpPool: string | null
+      radiusAddressList: string | null
+      hasPoolOnRouter: boolean
+      hasFirewallAccept: boolean
+    }>
   }
   error?: string
 }
@@ -715,6 +733,58 @@ interface MikrotikDot1xActiveRow {
   status?: string
 }
 
+interface MikrotikIpPoolRow {
+  name?: string
+  ranges?: string
+}
+
+interface MikrotikHotspotServerRow {
+  name?: string
+  interface?: string
+  'address-pool'?: string
+  profile?: string
+  disabled?: string | boolean
+}
+
+interface MikrotikHotspotProfileRow {
+  name?: string
+  'use-radius'?: string | boolean
+  'radius-accounting'?: string | boolean
+  'login-by'?: string
+}
+
+interface MikrotikHotspotUserProfileRow {
+  name?: string
+  'address-pool'?: string
+}
+
+interface MikrotikHotspotActiveRow {
+  user?: string
+  address?: string
+  'mac-address'?: string
+  server?: string
+  uptime?: string
+}
+
+interface MikrotikFirewallFilterRow {
+  chain?: string
+  action?: string
+  'in-interface'?: string
+  'src-address-list'?: string
+  'dst-address-list'?: string
+  'out-interface-list'?: string
+  comment?: string
+  disabled?: string | boolean
+}
+
+interface MikrotikFirewallNatRow {
+  chain?: string
+  action?: string
+  'dst-port'?: string
+  'to-addresses'?: string
+  disabled?: string | boolean
+}
+
 export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1xDiagnosticResult> {
   const settings = await getRuntimeSettings(db)
   const reqOpts = {
@@ -730,7 +800,14 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     db.query<{ groupname: string; attribute: string; value: string }>(
       `SELECT groupname, attribute, value
        FROM radgroupreply
-       WHERE attribute IN ('Tunnel-Type', 'Tunnel-Medium-Type', 'Tunnel-Private-Group-Id')`,
+       WHERE attribute IN (
+         'Tunnel-Type',
+         'Tunnel-Medium-Type',
+         'Tunnel-Private-Group-Id',
+         'Framed-Pool',
+         'Mikrotik-Address-List',
+         'Mikrotik-Rate-Limit'
+       )`,
     ),
   ])
 
@@ -750,6 +827,9 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     bridges: [],
     dot1xPorts: [],
     dot1xActive: [],
+    hotspotServers: [],
+    hotspotActive: [],
+    ipPools: [],
     dhcpVlans: [],
     rolesCheck: [],
   }
@@ -773,6 +853,13 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     dhcpServersRaw,
     dot1xServersRaw,
     dot1xActiveRaw,
+    ipPoolsRaw,
+    hotspotServersRaw,
+    hotspotProfilesRaw,
+    hotspotUserProfilesRaw,
+    hotspotActiveRaw,
+    firewallFilterRaw,
+    firewallNatRaw,
   ] = await Promise.all([
     safeGet<MikrotikBridgeRow>('bridge', '/rest/interface/bridge'),
     safeGet<MikrotikBridgePortRow>('bridge-port', '/rest/interface/bridge/port'),
@@ -781,6 +868,13 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     safeGet<MikrotikDhcpServerRow>('dhcp-server', '/rest/ip/dhcp-server'),
     safeGet<MikrotikDot1xServerRow>('dot1x-server', '/rest/interface/dot1x/server'),
     safeGet<MikrotikDot1xActiveRow>('dot1x-active', '/rest/interface/dot1x/server/active'),
+    safeGet<MikrotikIpPoolRow>('ip-pool', '/rest/ip/pool'),
+    safeGet<MikrotikHotspotServerRow>('hotspot', '/rest/ip/hotspot'),
+    safeGet<MikrotikHotspotProfileRow>('hotspot-profile', '/rest/ip/hotspot/profile'),
+    safeGet<MikrotikHotspotUserProfileRow>('hotspot-user-profile', '/rest/ip/hotspot/user/profile'),
+    safeGet<MikrotikHotspotActiveRow>('hotspot-active', '/rest/ip/hotspot/active'),
+    safeGet<MikrotikFirewallFilterRow>('firewall-filter', '/rest/ip/firewall/filter'),
+    safeGet<MikrotikFirewallNatRow>('firewall-nat', '/rest/ip/firewall/nat'),
   ])
 
   const connected =
@@ -790,11 +884,14 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     vlanIfacesRaw.length > 0 ||
     dhcpServersRaw.length > 0 ||
     dot1xServersRaw.length > 0 ||
-    errors.length < 7
+    ipPoolsRaw.length > 0 ||
+    hotspotServersRaw.length > 0 ||
+    errors.length < 14
 
   if (!connected) {
     return {
       connected: false,
+      mode: 'none',
       issues: [
         {
           severity: 'error',
@@ -852,93 +949,54 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     status: String(a.status || '-'),
   }))
 
-  // 1. Cek vlan-filtering pada bridge yang menaungi port dot1x
-  const dot1xBridgeNames = new Set<string>()
-  for (const dp of dot1xPorts) {
-    const bp = bridgePortByIface.get(dp.interface)
-    if (bp?.bridge) dot1xBridgeNames.add(String(bp.bridge))
-  }
-  const bridgesToCheck = dot1xBridgeNames.size > 0
-    ? bridges.filter((b) => dot1xBridgeNames.has(b.name))
-    : bridges
+  const enabledHotspots = hotspotServersRaw.filter((h) => !isRouterOsTrue(h.disabled))
+  const hotspotServers = enabledHotspots.map((h) => ({
+    name: String(h.name || '-'),
+    interface: String(h.interface || '-'),
+    addressPool: String(h['address-pool'] || 'none').trim() || 'none',
+    profile: String(h.profile || 'default'),
+  }))
 
-  let allBridgesFiltered = true
-  for (const b of bridgesToCheck) {
-    if (!b.vlanFiltering) {
-      allBridgesFiltered = false
-      issues.push({
-        severity: 'error',
-        title: `Bridge "${b.name}" belum mengaktifkan vlan-filtering`,
-        detail: 'Dynamic VLAN 802.1X (Tunnel-Private-Group-Id) tidak akan memindahkan port ke VLAN Role tanpa vlan-filtering=yes.',
-        fix: `/interface/bridge set [find name="${b.name}"] vlan-filtering=yes`,
-      })
-    }
-  }
-  if (bridgesToCheck.length > 0 && allBridgesFiltered) {
-    issues.push({
-      severity: 'ok',
-      title: 'Bridge VLAN Filtering aktif',
-      detail: `Bridge ${bridgesToCheck.map((b) => b.name).join(', ')} sudah mengaktifkan vlan-filtering=yes.`,
-    })
-  }
+  const hotspotActive = hotspotActiveRaw.map((a) => ({
+    user: String(a.user || '-'),
+    address: String(a.address || '-'),
+    macAddress: String(a['mac-address'] || '-'),
+    server: String(a.server || '-'),
+    uptime: String(a.uptime || '-'),
+  }))
 
-  // 2. Cek konflik static untagged di /interface/bridge/vlan untuk port dot1x
-  const staticBridgeVlans = bridgeVlansRaw.filter(
-    (bv) => !isRouterOsTrue(bv.dynamic) && !isRouterOsTrue(bv.disabled),
-  )
-  for (const dp of dot1xPorts) {
-    for (const bv of staticBridgeVlans) {
-      const untaggedList = parseCsvList(bv.untagged)
-      if (!untaggedList.includes(dp.interface)) continue
-      const remaining = untaggedList.filter((u) => u !== dp.interface)
-      const vlanIdsStr = String(bv['vlan-ids'] || '')
-      const bridgeName = String(bv.bridge || '')
-      issues.push({
-        severity: 'error',
-        title: `Port 802.1X "${dp.interface}" ada di untagged statis VLAN ${vlanIdsStr}`,
-        detail: 'RouterOS dot1x harus memasukkan port secara dinamis ke VLAN dari FreeRADIUS. Entri untagged statis memicu konflik switching VLAN sehingga DHCP client gagal (169.254.x.x).',
-        fix: `/interface/bridge/vlan set [find bridge="${bridgeName}" vlan-ids=${vlanIdsStr}] untagged=${remaining.join(',') || '""'}`,
-      })
-    }
-  }
+  const ipPools = ipPoolsRaw
+    .filter((p) => p.name)
+    .map((p) => ({
+      name: String(p.name),
+      ranges: String(p.ranges || ''),
+    }))
+  const ipPoolSet = new Set(ipPools.map((p) => p.name))
 
-  // 3. Cek edge=yes pada port bridge dot1x
-  for (const dp of dot1xPorts) {
-    const bp = bridgePortByIface.get(dp.interface)
-    if (!bp) continue
-    const edgeVal = String(bp.edge || '').trim().toLowerCase()
-    if (edgeVal !== 'yes' && edgeVal !== 'yes-discover') {
-      issues.push({
-        severity: 'warning',
-        title: `Port 802.1X "${dp.interface}" belum memakai edge=yes (saat ini: ${edgeVal || 'auto'})`,
-        detail: 'Delay RSTP pada port client dapat membuat request DHCP Discover Windows timeout (169.254.x.x) tepat setelah autentikasi 802.1X berhasil.',
-        fix: `/interface/bridge/port set [find interface="${dp.interface}"] pvid=1 edge=yes hw=no frame-types=admit-all`,
-      })
-    }
-  }
+  const mode: MikrotikDot1xDiagnosticResult['mode'] =
+    enabledHotspots.length > 0 && enabledDot1xServers.length > 0
+      ? 'mixed'
+      : enabledHotspots.length > 0
+        ? 'hotspot'
+        : enabledDot1xServers.length > 0
+          ? 'dot1x'
+          : 'none'
 
-  // 4. Cek reject-vlan-id pada server dot1x
-  for (const dp of dot1xPorts) {
-    if (dp.rejectVlanId) {
-      issues.push({
-        severity: 'warning',
-        title: `reject-vlan-id=${dp.rejectVlanId} aktif pada port 802.1X "${dp.interface}"`,
-        detail: 'Jika VLAN reject tersebut memiliki akses internet (mis. Guest VLAN), user yang ditolak/di-suspend tetap bisa mendapat internet.',
-        fix: `/interface/dot1x/server set [find interface="${dp.interface}"] !reject-vlan-id`,
-      })
-    }
-  }
-
-  // 5. Petakan DHCP server aktif ke VLAN ID
+  // Petakan interface VLAN ke parent bridge & VLAN ID
   const vlanIfaceMap = new Map<string, number>()
+  const vlanParentBridgeMap = new Map<string, string>()
   for (const v of vlanIfacesRaw) {
     if (!v.name || isRouterOsTrue(v.disabled)) continue
     const vid = Number(v['vlan-id'])
     if (Number.isInteger(vid) && vid >= 1 && vid <= 4094) {
       vlanIfaceMap.set(String(v.name), vid)
     }
+    if (v.interface) {
+      vlanParentBridgeMap.set(String(v.name), String(v.interface))
+    }
   }
 
+  // Petakan DHCP server aktif ke VLAN ID
   const dhcpVlans: MikrotikDot1xDiagnosticResult['summary']['dhcpVlans'] = []
   const dhcpVlanSet = new Set<number>()
   for (const d of dhcpServersRaw) {
@@ -974,101 +1032,430 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     }
   }
 
-  // 6. Cek konsistensi setiap Role (DB vs radgroupreply vs DHCP/Bridge VLAN RB3011)
-  const activeVlanListLabel = dhcpVlans.length > 0
-    ? dhcpVlans.map((d) => `VLAN ${d.vlanId} (${d.interface})`).join(', ')
-    : 'tidak ada DHCP Server aktif terdeteksi'
+  const isNonePool = (val?: string | null) => {
+    const cleaned = String(val ?? '').trim().toLowerCase()
+    return cleaned === '' || cleaned === 'none'
+  }
 
   const rolesCheck: MikrotikDot1xDiagnosticResult['summary']['rolesCheck'] = []
-  for (const role of roles) {
-    const attrMap = groupAttrMap.get(role.slug)
-    const tType = attrMap?.get('Tunnel-Type') || []
-    const tMed = attrMap?.get('Tunnel-Medium-Type') || []
-    const tVlan = attrMap?.get('Tunnel-Private-Group-Id') || []
-    const radiusVlanId = tVlan.length > 0 ? tVlan.join(', ') : null
-    const attrsValid =
-      tType.length === 1 &&
-      tMed.length === 1 &&
-      tVlan.length === 1 &&
-      tVlan[0] === String(role.vlan_id)
 
-    if (!attrsValid) {
-      issues.push({
-        severity: 'error',
-        title: `Atribut FreeRADIUS untuk Role "${role.name}" (${role.slug}) tidak lengkap / tidak sinkron`,
-        detail: `Saat ini di radgroupreply: Tunnel-Type=[${tType.join(', ') || '-'}], Tunnel-Medium-Type=[${tMed.join(', ') || '-'}], Tunnel-Private-Group-Id=[${tVlan.join(', ') || '-'}], seharusnya VLAN ${role.vlan_id}.`,
-        fix: 'Klik tombol "Resync Role → RADIUS" di halaman Pengaturan.',
-      })
-    }
-
-    const hasDhcpOnRouter = dhcpVlanSet.has(role.vlan_id)
-    const inBridgeVlan = role.vlan_id === 1 ? true : bridgeTaggedVlans.has(role.vlan_id)
-    rolesCheck.push({
-      id: role.id,
-      name: role.name,
-      slug: role.slug,
-      vlanId: role.vlan_id,
-      radiusVlanId,
-      hasDhcpOnRouter,
-      inBridgeVlan,
+  if (mode === 'mixed') {
+    issues.push({
+      severity: 'error',
+      title: 'Hotspot dan 802.1X (dot1x) aktif bersamaan di RB3011',
+      detail: `Terdeteksi ${enabledHotspots.length} Hotspot server (${hotspotServers.map((h) => h.interface).join(', ')}) sekaligus ${enabledDot1xServers.length} port dot1x aktif (${dot1xPorts.map((p) => p.interface).join(', ')}). Pada topologi 2 VLAN Hotspot (vlan10-mgmt & vlan50-access), dot1x yang aktif akan memindahkan port klien ke VLAN 20/99 yang tidak ada sehingga klien mendapat IP 169.254.x.x.`,
+      fix: '/interface/dot1x/server disable [find]',
     })
-
-    if (!hasDhcpOnRouter || !inBridgeVlan) {
-      const reasons: string[] = []
-      if (!hasDhcpOnRouter) reasons.push(`tidak ada DHCP Server aktif untuk VLAN ${role.vlan_id}`)
-      if (!inBridgeVlan) reasons.push(`VLAN ${role.vlan_id} belum memiliki bridge interface di kolom tagged /interface/bridge/vlan`)
-      issues.push({
-        severity: 'error',
-        title: `Role "${role.name}" (VLAN ${role.vlan_id}) tidak cocok dengan VLAN/DHCP RB3011`,
-        detail: `${reasons.join(' dan ')}. User dengan Role ini akan sukses Access-Accept di log dashboard tetapi mendapat IP 169.254.x.x. DHCP VLAN aktif di RB3011: ${activeVlanListLabel}.`,
-        fix: `Ubah VLAN ID Role "${role.name}" di menu Role & VLAN agar cocok dengan RB3011 (${dhcpVlans.map((d) => d.vlanId).join('/') || 'buat VLAN + DHCP baru di RB3011'}), lalu Resync Role → RADIUS.`,
-      })
-    }
   }
 
-  // 7. Cek sesi aktif 802.1X saat ini
-  if (dot1xActive.length > 0) {
-    const brokenActive = dot1xActive.filter((a) => {
-      if (!a.vlanId) return true
-      const vid = Number(a.vlanId)
-      return !Number.isInteger(vid) || !dhcpVlanSet.has(vid)
-    })
-    if (brokenActive.length > 0) {
-      issues.push({
-        severity: 'error',
-        title: `${brokenActive.length} sesi 802.1X aktif tidak mendapat VLAN DHCP yang valid`,
-        detail: brokenActive
-          .map((a) => `${a.interface} (${a.username || a.macAddress}): vlan-id=${a.vlanId || 'kosong'}, status=${a.status}`)
-          .join('; '),
-      })
-    } else {
+  if (mode === 'hotspot' || mode === 'mixed') {
+    // 1. Cek vlan-filtering pada bridge yang menaungi interface Hotspot
+    const hotspotBridgeNames = new Set<string>()
+    for (const hs of hotspotServers) {
+      if (bridgeMap.has(hs.interface)) {
+        hotspotBridgeNames.add(hs.interface)
+      } else if (vlanParentBridgeMap.has(hs.interface)) {
+        hotspotBridgeNames.add(vlanParentBridgeMap.get(hs.interface)!)
+      }
+    }
+    const bridgesToCheck = hotspotBridgeNames.size > 0
+      ? bridges.filter((b) => hotspotBridgeNames.has(b.name))
+      : bridges
+
+    let allBridgesFiltered = true
+    for (const b of bridgesToCheck) {
+      if (!b.vlanFiltering) {
+        allBridgesFiltered = false
+        issues.push({
+          severity: 'error',
+          title: `Bridge "${b.name}" belum mengaktifkan vlan-filtering`,
+          detail: 'Bridge VLAN Filtering diperlukan agar isolasi port LAN (vlan50-access) dan manajemen (vlan10-mgmt) berjalan sesuai skrip RB3011.',
+          fix: `/interface/bridge set [find name="${b.name}"] vlan-filtering=yes`,
+        })
+      }
+    }
+    if (bridgesToCheck.length > 0 && allBridgesFiltered) {
       issues.push({
         severity: 'ok',
-        title: `${dot1xActive.length} sesi 802.1X aktif berada pada VLAN DHCP valid`,
-        detail: dot1xActive
-          .map((a) => `${a.interface} (${a.username}): VLAN ${a.vlanId} [${a.status}]`)
+        title: 'Bridge VLAN Filtering aktif',
+        detail: `Bridge ${bridgesToCheck.map((b) => b.name).join(', ')} sudah mengaktifkan vlan-filtering=yes.`,
+      })
+    }
+
+    // 2. Cek Hotspot server address-pool=none & profile use-radius / radius-accounting
+    const hsProfileMap = new Map(
+      hotspotProfilesRaw.filter((p) => p.name).map((p) => [String(p.name), p]),
+    )
+    for (const hs of hotspotServers) {
+      if (!isNonePool(hs.addressPool)) {
+        issues.push({
+          severity: 'error',
+          title: `Hotspot "${hs.name}" masih memakai address-pool="${hs.addressPool}"`,
+          detail: 'address-pool wajib disetel ke none agar RouterOS mengikuti atribut Framed-Pool dari FreeRADIUS (pool-vlan10 / pool-vlan20 / pool-vlan99) untuk 1:1 NAT to-address.',
+          fix: `/ip/hotspot set [find name="${hs.name}"] address-pool=none`,
+        })
+      }
+      const prof = hsProfileMap.get(hs.profile)
+      if (!prof || !isRouterOsTrue(prof['use-radius']) || !isRouterOsTrue(prof['radius-accounting'])) {
+        issues.push({
+          severity: 'error',
+          title: `Profil Hotspot "${hs.profile}" belum mengaktifkan RADIUS / Accounting`,
+          detail: 'use-radius=yes dan radius-accounting=yes wajib aktif agar login dashboard, Framed-Pool, dan trafik radacct berjalan.',
+          fix: `/ip/hotspot/profile set [find name="${hs.profile}"] use-radius=yes radius-accounting=yes radius-interim-update=1m login-by=http-pap,http-chap`,
+        })
+      }
+    }
+
+    // 3. Cek Hotspot user profile default address-pool=none
+    const defaultUserProf = hotspotUserProfilesRaw.find((u) => String(u.name || '') === 'default')
+    if (defaultUserProf && !isNonePool(defaultUserProf['address-pool'])) {
+      issues.push({
+        severity: 'error',
+        title: `Hotspot user profile "default" masih memakai address-pool="${defaultUserProf['address-pool']}"`,
+        detail: 'address-pool pada user profile default wajib none agar atribut Framed-Pool dari FreeRADIUS tidak tertimpa.',
+        fix: '/ip/hotspot/user/profile set default address-pool=none',
+      })
+    }
+
+    // 4. Cek FastTrack aktif di firewall filter
+    const enabledFilters = firewallFilterRaw.filter((f) => !isRouterOsTrue(f.disabled))
+    const hasFastTrack = enabledFilters.some((f) => String(f.action || '').toLowerCase() === 'fasttrack-connection')
+    if (hasFastTrack) {
+      issues.push({
+        severity: 'warning',
+        title: 'Rule firewall FastTrack masih aktif',
+        detail: 'FastTrack mengganggu Simple Queue (Mikrotik-Rate-Limit), Hotspot accounting, dan akurasi firewall per Role di RB3011.',
+        fix: '/ip/firewall/filter disable [find action=fasttrack-connection]',
+      })
+    }
+
+    // 5. Cek NAT redirect DNS chain=pre-hotspot port 53
+    const enabledNats = firewallNatRaw.filter((n) => !isRouterOsTrue(n.disabled))
+    const hasPreHotspotDns = enabledNats.some((n) => {
+      const chain = String(n.chain || '').toLowerCase()
+      const dstPort = String(n['dst-port'] || '')
+      return chain === 'pre-hotspot' && dstPort.split(',').map((p) => p.trim()).includes('53')
+    })
+    if (!hasPreHotspotDns) {
+      issues.push({
+        severity: 'warning',
+        title: 'Rule NAT redirect DNS chain=pre-hotspot (port 53) belum ditemukan',
+        detail: 'Tanpa redirect DNS di chain=pre-hotspot untuk user Hotspot yang sudah login, DNS proxy dinamis Hotspot (port 64872) dapat menyamarkan IP asli client di log AdGuard Home.',
+        fix: '/ip/firewall/nat add chain=pre-hotspot in-interface=vlan50-access hotspot=auth protocol=udp dst-port=53 src-address=!10.71.32.10 action=dst-nat to-addresses=10.71.32.10 to-ports=53 comment="Force DNS UDP Auth -> AdGuard"',
+      })
+    }
+
+    // 6. Cek konsistensi setiap Role (DB vs radgroupreply vs /ip/pool & firewall forward RB3011)
+    const hotspotIfaceSet = new Set(hotspotServers.map((h) => h.interface))
+    const forwardRules = enabledFilters.filter((f) => String(f.chain || '').toLowerCase() === 'forward')
+    const hotspotDropIdx = forwardRules.findIndex((f) => {
+      const action = String(f.action || '').toLowerCase()
+      const inIface = String(f['in-interface'] || '')
+      const srcList = String(f['src-address-list'] || '').trim()
+      const dstList = String(f['dst-address-list'] || '').trim()
+      return action === 'drop' && hotspotIfaceSet.has(inIface) && !srcList && !dstList
+    })
+    const activePoolsLabel = ipPools.length > 0
+      ? ipPools.map((p) => p.name).join(', ')
+      : 'tidak ada IP Pool terdeteksi'
+
+    for (const role of roles) {
+      const attrMap = groupAttrMap.get(role.slug)
+      const tVlan = attrMap?.get('Tunnel-Private-Group-Id') || []
+      const fPool = attrMap?.get('Framed-Pool') || []
+      const mAddr = attrMap?.get('Mikrotik-Address-List') || []
+      const ipPool = (role.mikrotik_ip_pool || '').trim()
+      const addrList = (role.mikrotik_address_list || '').trim()
+
+      const radiusVlanId = tVlan.length > 0 ? tVlan.join(', ') : null
+      const radiusIpPool = fPool.length > 0 ? fPool.join(', ') : null
+      const radiusAddressList = mAddr.length > 0 ? mAddr.join(', ') : null
+
+      const hasPoolOnRouter = Boolean(ipPool) && ipPoolSet.has(ipPool)
+      const acceptIdx = addrList
+        ? forwardRules.findIndex((f) => {
+            const action = String(f.action || '').toLowerCase()
+            const srcList = String(f['src-address-list'] || '').trim()
+            return action === 'accept' && srcList === addrList
+          })
+        : -1
+      const hasFirewallAccept = acceptIdx >= 0 && (hotspotDropIdx === -1 || acceptIdx < hotspotDropIdx)
+
+      rolesCheck.push({
+        id: role.id,
+        name: role.name,
+        slug: role.slug,
+        vlanId: role.vlan_id,
+        radiusVlanId,
+        hasDhcpOnRouter: dhcpVlanSet.has(role.vlan_id),
+        inBridgeVlan: role.vlan_id === 1 ? true : bridgeTaggedVlans.has(role.vlan_id),
+        ipPool,
+        addressList: addrList,
+        radiusIpPool,
+        radiusAddressList,
+        hasPoolOnRouter,
+        hasFirewallAccept,
+      })
+
+      if (!ipPool) {
+        issues.push({
+          severity: 'error',
+          title: `Role "${role.name}" (${role.slug}) belum mengisi MikroTik IP Pool (Framed-Pool)`,
+          detail: 'Pada mode Hotspot Terpadu, setiap Role wajib memiliki nama IP Pool (mis. pool-vlan10 / pool-vlan20 / pool-vlan99) agar mendapat IP to-address sesuai Role.',
+          fix: `Edit Role "${role.name}" di menu Role & VLAN lalu isi MikroTik IP Pool.`,
+        })
+      } else if (!hasPoolOnRouter) {
+        issues.push({
+          severity: 'error',
+          title: `IP Pool "${ipPool}" untuk Role "${role.name}" tidak ditemukan di RB3011`,
+          detail: `Pool yang saat ini tersedia di RB3011: ${activePoolsLabel}. Jika pool tidak ada, MikroTik gagal memberi IP to-address yang sesuai Role.`,
+          fix: `/ip/pool add name=${ipPool} ranges=<ISI_RANGE_SUBNET>`,
+        })
+      }
+
+      if (!addrList) {
+        issues.push({
+          severity: 'error',
+          title: `Role "${role.name}" (${role.slug}) belum mengisi MikroTik Address-List`,
+          detail: 'Mikrotik-Address-List dibutuhkan oleh rule firewall forward untuk memberi akses internet & isolasi sesuai Role.',
+          fix: `Edit Role "${role.name}" di menu Role & VLAN lalu isi MikroTik Address-List.`,
+        })
+      } else if (!hasFirewallAccept) {
+        const reason = acceptIdx >= 0 && hotspotDropIdx >= 0 && acceptIdx > hotspotDropIdx
+          ? `rule accept untuk src-address-list="${addrList}" berada DI BAWAH rule drop default Hotspot`
+          : `belum ada rule forward accept untuk src-address-list="${addrList}"`
+        issues.push({
+          severity: 'error',
+          title: `Rule firewall forward untuk Role "${role.name}" (${addrList}) belum valid`,
+          detail: `Masalah: ${reason}. User akan sukses login Hotspot (Access-Accept) tetapi tidak mendapat akses internet!`,
+          fix: `/ip/firewall/filter add chain=forward in-interface=vlan50-access hotspot=auth src-address-list=${addrList} out-interface-list=WAN action=accept place-before=[find comment="BLOCK All Other Hotspot Traffic"]`,
+        })
+      }
+
+      const poolSynced = !ipPool || (fPool.length === 1 && fPool[0] === ipPool)
+      const addrSynced = !addrList || (mAddr.length === 1 && mAddr[0] === addrList)
+      if (!poolSynced || !addrSynced) {
+        issues.push({
+          severity: 'error',
+          title: `Atribut Hotspot FreeRADIUS untuk Role "${role.name}" (${role.slug}) tidak sinkron`,
+          detail: `Di radgroupreply: Framed-Pool=[${fPool.join(', ') || '-'}] (seharusnya "${ipPool || '-'}"), Mikrotik-Address-List=[${mAddr.join(', ') || '-'}] (seharusnya "${addrList || '-'}").`,
+          fix: 'Klik tombol "Resync Role → RADIUS" di halaman Pengaturan.',
+        })
+      }
+    }
+
+    // 7. Ringkasan sesi aktif Hotspot
+    if (hotspotActive.length > 0) {
+      issues.push({
+        severity: 'ok',
+        title: `${hotspotActive.length} sesi Hotspot aktif di RB3011`,
+        detail: hotspotActive
+          .map((a) => `${a.user} → ${a.address} (${a.server}, uptime ${a.uptime})`)
           .join('; '),
       })
     }
-  }
 
-  if (issues.filter((i) => i.severity === 'error' || i.severity === 'warning').length === 0) {
+    if (issues.filter((i) => i.severity === 'error' || i.severity === 'warning').length === 0) {
+      issues.push({
+        severity: 'ok',
+        title: 'Konfigurasi Hotspot Terpadu (Opsi 3), IP Pool, Firewall & Role selaras',
+        detail: `Tidak ditemukan masalah pada ${hotspotServers.length} server Hotspot dan ${roles.length} Role.`,
+      })
+    }
+  } else if (mode === 'dot1x') {
+    // 1. Cek vlan-filtering pada bridge yang menaungi port dot1x
+    const dot1xBridgeNames = new Set<string>()
+    for (const dp of dot1xPorts) {
+      const bp = bridgePortByIface.get(dp.interface)
+      if (bp?.bridge) dot1xBridgeNames.add(String(bp.bridge))
+    }
+    const bridgesToCheck = dot1xBridgeNames.size > 0
+      ? bridges.filter((b) => dot1xBridgeNames.has(b.name))
+      : bridges
+
+    let allBridgesFiltered = true
+    for (const b of bridgesToCheck) {
+      if (!b.vlanFiltering) {
+        allBridgesFiltered = false
+        issues.push({
+          severity: 'error',
+          title: `Bridge "${b.name}" belum mengaktifkan vlan-filtering`,
+          detail: 'Dynamic VLAN 802.1X (Tunnel-Private-Group-Id) tidak akan memindahkan port ke VLAN Role tanpa vlan-filtering=yes.',
+          fix: `/interface/bridge set [find name="${b.name}"] vlan-filtering=yes`,
+        })
+      }
+    }
+    if (bridgesToCheck.length > 0 && allBridgesFiltered) {
+      issues.push({
+        severity: 'ok',
+        title: 'Bridge VLAN Filtering aktif',
+        detail: `Bridge ${bridgesToCheck.map((b) => b.name).join(', ')} sudah mengaktifkan vlan-filtering=yes.`,
+      })
+    }
+
+    // 2. Cek konflik static untagged di /interface/bridge/vlan untuk port dot1x
+    const staticBridgeVlans = bridgeVlansRaw.filter(
+      (bv) => !isRouterOsTrue(bv.dynamic) && !isRouterOsTrue(bv.disabled),
+    )
+    for (const dp of dot1xPorts) {
+      for (const bv of staticBridgeVlans) {
+        const untaggedList = parseCsvList(bv.untagged)
+        if (!untaggedList.includes(dp.interface)) continue
+        const remaining = untaggedList.filter((u) => u !== dp.interface)
+        const vlanIdsStr = String(bv['vlan-ids'] || '')
+        const bridgeName = String(bv.bridge || '')
+        issues.push({
+          severity: 'error',
+          title: `Port 802.1X "${dp.interface}" ada di untagged statis VLAN ${vlanIdsStr}`,
+          detail: 'RouterOS dot1x harus memasukkan port secara dinamis ke VLAN dari FreeRADIUS. Entri untagged statis memicu konflik switching VLAN sehingga DHCP client gagal (169.254.x.x).',
+          fix: `/interface/bridge/vlan set [find bridge="${bridgeName}" vlan-ids=${vlanIdsStr}] untagged=${remaining.join(',') || '""'}`,
+        })
+      }
+    }
+
+    // 3. Cek edge=yes pada port bridge dot1x
+    for (const dp of dot1xPorts) {
+      const bp = bridgePortByIface.get(dp.interface)
+      if (!bp) continue
+      const edgeVal = String(bp.edge || '').trim().toLowerCase()
+      if (edgeVal !== 'yes' && edgeVal !== 'yes-discover') {
+        issues.push({
+          severity: 'warning',
+          title: `Port 802.1X "${dp.interface}" belum memakai edge=yes (saat ini: ${edgeVal || 'auto'})`,
+          detail: 'Delay RSTP pada port client dapat membuat request DHCP Discover Windows timeout (169.254.x.x) tepat setelah autentikasi 802.1X berhasil.',
+          fix: `/interface/bridge/port set [find interface="${dp.interface}"] pvid=1 edge=yes hw=no frame-types=admit-all`,
+        })
+      }
+    }
+
+    // 4. Cek reject-vlan-id pada server dot1x
+    for (const dp of dot1xPorts) {
+      if (dp.rejectVlanId) {
+        issues.push({
+          severity: 'warning',
+          title: `reject-vlan-id=${dp.rejectVlanId} aktif pada port 802.1X "${dp.interface}"`,
+          detail: 'Jika VLAN reject tersebut memiliki akses internet (mis. Guest VLAN), user yang ditolak/di-suspend tetap bisa mendapat internet.',
+          fix: `/interface/dot1x/server set [find interface="${dp.interface}"] !reject-vlan-id`,
+        })
+      }
+    }
+
+    // 5. Cek konsistensi setiap Role (DB vs radgroupreply vs DHCP/Bridge VLAN RB3011)
+    const activeVlanListLabel = dhcpVlans.length > 0
+      ? dhcpVlans.map((d) => `VLAN ${d.vlanId} (${d.interface})`).join(', ')
+      : 'tidak ada DHCP Server aktif terdeteksi'
+
+    for (const role of roles) {
+      const attrMap = groupAttrMap.get(role.slug)
+      const tType = attrMap?.get('Tunnel-Type') || []
+      const tMed = attrMap?.get('Tunnel-Medium-Type') || []
+      const tVlan = attrMap?.get('Tunnel-Private-Group-Id') || []
+      const fPool = attrMap?.get('Framed-Pool') || []
+      const mAddr = attrMap?.get('Mikrotik-Address-List') || []
+      const radiusVlanId = tVlan.length > 0 ? tVlan.join(', ') : null
+      const attrsValid =
+        tType.length === 1 &&
+        tMed.length === 1 &&
+        tVlan.length === 1 &&
+        tVlan[0] === String(role.vlan_id)
+
+      if (!attrsValid) {
+        issues.push({
+          severity: 'error',
+          title: `Atribut FreeRADIUS untuk Role "${role.name}" (${role.slug}) tidak lengkap / tidak sinkron`,
+          detail: `Saat ini di radgroupreply: Tunnel-Type=[${tType.join(', ') || '-'}], Tunnel-Medium-Type=[${tMed.join(', ') || '-'}], Tunnel-Private-Group-Id=[${tVlan.join(', ') || '-'}], seharusnya VLAN ${role.vlan_id}.`,
+          fix: 'Klik tombol "Resync Role → RADIUS" di halaman Pengaturan.',
+        })
+      }
+
+      const hasDhcpOnRouter = dhcpVlanSet.has(role.vlan_id)
+      const inBridgeVlan = role.vlan_id === 1 ? true : bridgeTaggedVlans.has(role.vlan_id)
+      rolesCheck.push({
+        id: role.id,
+        name: role.name,
+        slug: role.slug,
+        vlanId: role.vlan_id,
+        radiusVlanId,
+        hasDhcpOnRouter,
+        inBridgeVlan,
+        ipPool: (role.mikrotik_ip_pool || '').trim(),
+        addressList: (role.mikrotik_address_list || '').trim(),
+        radiusIpPool: fPool.length > 0 ? fPool.join(', ') : null,
+        radiusAddressList: mAddr.length > 0 ? mAddr.join(', ') : null,
+        hasPoolOnRouter: Boolean(role.mikrotik_ip_pool && ipPoolSet.has(role.mikrotik_ip_pool.trim())),
+        hasFirewallAccept: false,
+      })
+
+      if (!hasDhcpOnRouter || !inBridgeVlan) {
+        const reasons: string[] = []
+        if (!hasDhcpOnRouter) reasons.push(`tidak ada DHCP Server aktif untuk VLAN ${role.vlan_id}`)
+        if (!inBridgeVlan) reasons.push(`VLAN ${role.vlan_id} belum memiliki bridge interface di kolom tagged /interface/bridge/vlan`)
+        issues.push({
+          severity: 'error',
+          title: `Role "${role.name}" (VLAN ${role.vlan_id}) tidak cocok dengan VLAN/DHCP RB3011`,
+          detail: `${reasons.join(' dan ')}. User dengan Role ini akan sukses Access-Accept di log dashboard tetapi mendapat IP 169.254.x.x. DHCP VLAN aktif di RB3011: ${activeVlanListLabel}.`,
+          fix: `Ubah VLAN ID Role "${role.name}" di menu Role & VLAN agar cocok dengan RB3011 (${dhcpVlans.map((d) => d.vlanId).join('/') || 'buat VLAN + DHCP baru di RB3011'}), lalu Resync Role → RADIUS.`,
+        })
+      }
+    }
+
+    // 6. Cek sesi aktif 802.1X saat ini
+    if (dot1xActive.length > 0) {
+      const brokenActive = dot1xActive.filter((a) => {
+        if (!a.vlanId) return true
+        const vid = Number(a.vlanId)
+        return !Number.isInteger(vid) || !dhcpVlanSet.has(vid)
+      })
+      if (brokenActive.length > 0) {
+        issues.push({
+          severity: 'error',
+          title: `${brokenActive.length} sesi 802.1X aktif tidak mendapat VLAN DHCP yang valid`,
+          detail: brokenActive
+            .map((a) => `${a.interface} (${a.username || a.macAddress}): vlan-id=${a.vlanId || 'kosong'}, status=${a.status}`)
+            .join('; '),
+        })
+      } else {
+        issues.push({
+          severity: 'ok',
+          title: `${dot1xActive.length} sesi 802.1X aktif berada pada VLAN DHCP valid`,
+          detail: dot1xActive
+            .map((a) => `${a.interface} (${a.username}): VLAN ${a.vlanId} [${a.status}]`)
+            .join('; '),
+        })
+      }
+    }
+
+    if (issues.filter((i) => i.severity === 'error' || i.severity === 'warning').length === 0) {
+      issues.push({
+        severity: 'ok',
+        title: 'Konfigurasi 802.1X, Bridge VLAN, DHCP & Role selaras',
+        detail: `Tidak ditemukan masalah pada ${dot1xPorts.length} port dot1x dan ${roles.length} Role.`,
+      })
+    }
+  } else {
     issues.push({
-      severity: 'ok',
-      title: 'Konfigurasi 802.1X, Bridge VLAN, DHCP & Role selaras',
-      detail: `Tidak ditemukan masalah pada ${dot1xPorts.length} port dot1x dan ${roles.length} Role.`,
+      severity: 'warning',
+      title: 'Belum ada server Hotspot maupun 802.1X (dot1x) yang aktif di RB3011',
+      detail: 'Aktifkan Hotspot Terpadu di vlan50-access (Opsi 3) dengan skrip mikrotik/rb3011-ros7-setup.rsc atau mikrotik/rb3011-opsi3-hotspot-patch.rsc.',
+      fix: '/ip/hotspot enable [find name="hs-access"]',
     })
   }
 
   return {
     connected: true,
+    mode,
     issues,
     summary: {
       bridges,
       dot1xPorts,
       dot1xActive,
+      hotspotServers,
+      hotspotActive,
+      ipPools,
       dhcpVlans,
       rolesCheck,
     },
   }
 }
+
+export const diagnoseMikrotikSetup = diagnoseMikrotikDot1x

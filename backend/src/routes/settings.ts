@@ -4,7 +4,7 @@ import { env } from '../config.js'
 import { getDb } from '../db/index.js'
 import { backfillUnmappedDnsLogs, getAdGuardStatus } from '../services/adguard.js'
 import { demoTrafficTick } from '../services/bandwidth.js'
-import { syncMikrotikLeases, testMikrotikApi, diagnoseMikrotikDot1x } from '../services/mikrotik.js'
+import { syncMikrotikLeases, testMikrotikApi, diagnoseMikrotikSetup } from '../services/mikrotik.js'
 import { sendCoaDisconnect, syncRoleToRadius } from '../services/radius.js'
 import { getRuntimeSettings, setSetting } from '../services/settings.js'
 import type { AppVariables, RoleRow } from '../types.js'
@@ -170,9 +170,15 @@ settingsRoutes.post('/sync-mikrotik-leases', async (c) => {
   })
 })
 
+settingsRoutes.post('/diagnose-mikrotik', async (c) => {
+  const db = getDb()
+  const result = await diagnoseMikrotikSetup(db)
+  return c.json(result, result.connected ? 200 : 502)
+})
+
 settingsRoutes.post('/diagnose-dot1x', async (c) => {
   const db = getDb()
-  const result = await diagnoseMikrotikDot1x(db)
+  const result = await diagnoseMikrotikSetup(db)
   return c.json(result, result.connected ? 200 : 502)
 })
 
