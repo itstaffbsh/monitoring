@@ -1,0 +1,9 @@
+node_modules
+.nuxt
+.output
+dist
+.git
+.env
+.env.*
+*.log
+npm-debug.log*
