@@ -4,9 +4,16 @@ export default defineNuxtConfig({
   ssr: false,
   modules: ['@nuxtjs/tailwindcss'],
   css: ['~/assets/css/main.css'],
+  nitro: {
+    prerender: {
+      crawlLinks: false,
+      routes: ['/'],
+      ignore: ['/auth-logs', '/login', '/logs', '/roles', '/sessions', '/settings', '/users'],
+    },
+  },
   runtimeConfig: {
     public: {
-      apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://localhost:4000',
+      apiBase: process.env.NUXT_PUBLIC_API_BASE ?? (process.env.NODE_ENV === 'development' ? 'http://localhost:4000' : ''),
     },
   },
   app: {

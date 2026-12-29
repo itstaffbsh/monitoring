@@ -1,6 +1,24 @@
+function resolveApiBase(rawBase: unknown): string {
+  const configured = String(rawBase ?? '').trim().replace(/\/+$/, '')
+  if (!configured || configured === '/' || configured === 'same-origin') {
+    return ''
+  }
+  if (import.meta.client) {
+    try {
+      const target = new URL(configured)
+      if (target.hostname !== window.location.hostname) {
+        return ''
+      }
+    } catch {
+      return ''
+    }
+  }
+  return configured
+}
+
 export function useApi() {
   const config = useRuntimeConfig()
-  const baseUrl = String(config.public.apiBase || 'http://localhost:4000').replace(/\/+$/, '')
+  const baseUrl = resolveApiBase(config.public.apiBase)
 
   function getToken(): string | null {
     if (!import.meta.client) return null
@@ -53,7 +71,8 @@ export function useApi() {
 
   async function downloadFile(path: string, query: Record<string, string | number | null | undefined>, filename: string) {
     const token = getToken()
-    const url = new URL(`${baseUrl}${path}`)
+    const origin = import.meta.client ? window.location.origin : 'http://localhost:4000'
+    const url = new URL(`${baseUrl}${path}`, origin)
     for (const [k, v] of Object.entries(query)) {
       if (v !== undefined && v !== null && v !== '') {
         url.searchParams.set(k, String(v))

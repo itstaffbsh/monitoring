@@ -1,6 +1,7 @@
 export default defineNuxtRouteMiddleware((to) => {
   const { isAuthenticated } = useAuth()
-  if (to.path === '/login') {
+  const normalizedPath = to.path.replace(/\/+$/, '') || '/'
+  if (normalizedPath === '/login') {
     if (isAuthenticated.value) return navigateTo('/')
     return
   }

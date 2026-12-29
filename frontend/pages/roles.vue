@@ -13,6 +13,17 @@
       </button>
     </div>
 
+    <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+      <strong>Penting untuk LAN 802.1X (<code class="font-mono-num">dot1x</code>):</strong>
+      Nilai <strong>VLAN ID</strong> (<code class="font-mono-num">Tunnel-Private-Group-Id</code>) pada setiap Role wajib sama
+      persis dengan VLAN + DHCP Server yang aktif di MikroTik RB3011 (mis. <code class="font-mono-num">1</code>,
+      <code class="font-mono-num">500</code>, <code class="font-mono-num">200</code> pada
+      <code class="font-mono-num">rb3011-ros7-generated.rsc</code>). Jika VLAN ID tidak cocok (mis. masih default
+      <code class="font-mono-num">10</code>/<code class="font-mono-num">20</code>/<code class="font-mono-num">99</code>),
+      user akan sukses <code class="font-mono-num">Access-Accept</code> di log dashboard tetapi mendapat IP
+      <code class="font-mono-num">169.254.x.x</code>.
+    </div>
+
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
       <div v-for="r in roles" :key="r.id" class="card p-5">
         <div class="flex items-start justify-between gap-3">

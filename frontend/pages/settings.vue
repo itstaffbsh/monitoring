@@ -102,12 +102,18 @@
             dan connection tracking secara paksa di RB3011.
           </p>
         </div>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
           <button class="btn-secondary text-xs" :disabled="testingMikrotik" @click="testMikrotik">
             {{ testingMikrotik ? 'Menguji...' : 'Test Koneksi API' }}
           </button>
           <button class="btn-secondary text-xs" :disabled="syncingLeases" @click="syncLeases">
             {{ syncingLeases ? 'Sinkron...' : 'Sync DHCP/ARP Sekarang' }}
+          </button>
+          <button class="btn-secondary text-xs" :disabled="diagnosingDot1x" @click="diagnoseDot1x">
+            {{ diagnosingDot1x ? 'Mendiagnosa...' : 'Diagnosa 802.1X & VLAN' }}
+          </button>
+          <button class="btn-secondary text-xs" :disabled="resyncingRoles" @click="resyncRadiusRoles">
+            {{ resyncingRoles ? 'Menyinkron...' : 'Resync Role → RADIUS' }}
           </button>
         </div>
       </div>
@@ -150,6 +156,64 @@
 
       <p v-if="leaseSyncMsg" class="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-800">
         {{ leaseSyncMsg }}
+      </p>
+
+      <p
+        v-if="resyncRolesMsg"
+        :class="[
+          'mt-2 rounded-lg border px-3 py-2 text-xs',
+          resyncRolesOk ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700',
+        ]"
+      >
+        {{ resyncRolesMsg }}
+      </p>
+
+      <div v-if="dot1xDiag" class="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="font-semibold text-slate-900">Hasil Diagnosa 802.1X, Bridge VLAN &amp; DHCP RB3011</p>
+          <span v-if="dot1xDiag.summary?.dhcpVlans?.length" class="font-mono-num text-[11px] text-slate-600">
+            DHCP VLAN aktif: {{ dot1xDiag.summary.dhcpVlans.map((d: any) => `${d.vlanId} (${d.interface})`).join(', ') }}
+          </span>
+        </div>
+
+        <div class="space-y-2">
+          <div
+            v-for="(item, idx) in dot1xDiag.issues"
+            :key="idx"
+            :class="[
+              'rounded-lg border px-3 py-2',
+              item.severity === 'error'
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : item.severity === 'warning'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800',
+            ]"
+          >
+            <p class="font-semibold">{{ item.title }}</p>
+            <p class="mt-0.5 text-[11px] opacity-90">{{ item.detail }}</p>
+            <pre
+              v-if="item.fix"
+              class="mt-1.5 overflow-x-auto rounded bg-slate-900 px-2.5 py-1.5 font-mono-num text-[11px] text-slate-100"
+            >{{ item.fix }}</pre>
+          </div>
+        </div>
+
+        <div v-if="dot1xDiag.summary?.dot1xActive?.length" class="border-t border-slate-200 pt-2">
+          <p class="mb-1 font-semibold text-slate-800">Sesi 802.1X Aktif di RB3011:</p>
+          <div class="flex flex-wrap gap-1.5">
+            <span
+              v-for="(a, idx) in dot1xDiag.summary.dot1xActive"
+              :key="idx"
+              class="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700"
+            >
+              {{ a.interface }} • {{ a.username }} • VLAN {{ a.vlanId || '-' }} • {{ a.status }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <p v-if="dot1xDiagError" class="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+        {{ dot1xDiagError }}
       </p>
 
       <details class="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
@@ -237,6 +301,12 @@ const mikrotikTestMsg = ref('')
 const mikrotikTestOk = ref(false)
 const syncingLeases = ref(false)
 const leaseSyncMsg = ref('')
+const diagnosingDot1x = ref(false)
+const dot1xDiag = ref<any>(null)
+const dot1xDiagError = ref('')
+const resyncingRoles = ref(false)
+const resyncRolesMsg = ref('')
+const resyncRolesOk = ref(false)
 const tickLoading = ref(false)
 
 const routerRestSnippet = `/user/group add name=netmonitor-rest policy=read,write,api,rest-api
@@ -329,6 +399,35 @@ async function syncLeases() {
     leaseSyncMsg.value = err.message
   } finally {
     syncingLeases.value = false
+  }
+}
+
+async function diagnoseDot1x() {
+  diagnosingDot1x.value = true
+  dot1xDiag.value = null
+  dot1xDiagError.value = ''
+  try {
+    const res = await request('/api/settings/diagnose-dot1x', { method: 'POST' })
+    dot1xDiag.value = res
+  } catch (err: any) {
+    dot1xDiagError.value = err.message
+  } finally {
+    diagnosingDot1x.value = false
+  }
+}
+
+async function resyncRadiusRoles() {
+  resyncingRoles.value = true
+  resyncRolesMsg.value = ''
+  try {
+    const res = await request('/api/settings/resync-radius-roles', { method: 'POST' })
+    resyncRolesOk.value = true
+    resyncRolesMsg.value = res.message
+  } catch (err: any) {
+    resyncRolesOk.value = false
+    resyncRolesMsg.value = err.message
+  } finally {
+    resyncingRoles.value = false
   }
 }
 

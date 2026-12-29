@@ -58,11 +58,21 @@ server default {
     }
 
     post-auth {
+        if (&session-state:User-Name) {
+            update request {
+                &User-Name := &session-state:User-Name
+            }
+        }
         update {
             &reply: += &session-state:
         }
         sql
         Post-Auth-Type REJECT {
+            if (&session-state:User-Name) {
+                update request {
+                    &User-Name := &session-state:User-Name
+                }
+            }
             sql
         }
     }

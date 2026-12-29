@@ -36,21 +36,23 @@ server inner-tunnel {
     }
 
     post-auth {
-        sql
-
         update outer.session-state {
+            &User-Name := &request:User-Name
             &Tunnel-Type := &reply:Tunnel-Type
             &Tunnel-Medium-Type := &reply:Tunnel-Medium-Type
             &Tunnel-Private-Group-Id := &reply:Tunnel-Private-Group-Id
             &Mikrotik-Rate-Limit := &reply:Mikrotik-Rate-Limit
             &Mikrotik-Address-List := &reply:Mikrotik-Address-List
+            &Framed-Pool := &reply:Framed-Pool
             &Acct-Interim-Interval := &reply:Acct-Interim-Interval
             &Session-Timeout := &reply:Session-Timeout
             &Framed-IP-Address := &reply:Framed-IP-Address
         }
 
         Post-Auth-Type REJECT {
-            sql
+            update outer.session-state {
+                &User-Name := &request:User-Name
+            }
         }
     }
 }

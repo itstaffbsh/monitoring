@@ -44,20 +44,28 @@ add name=vlan500-bod   vlan-id=500 interface=bridge1 comment="Role: BOD"
 add name=vlan200-guest vlan-id=200 interface=bridge1 comment="Role: Guest / Tamu"
 
 # Daftarkan port ke bridge1 (ether1=WAN dan ether10=emergency tidak dimasukkan)
+# Untuk port 802.1X (ether4/ether5):
+# - edge=yes mencegah delay RSTP yang membuat DHCP Discover timeout (169.254.x.x)
+#   sesaat setelah autentikasi 802.1X selesai.
+# - hw=no wajib karena switch chip QCA8337 pada RB3011 tidak mendukung hardware
+#   offloading untuk bridge vlan-filtering=yes.
 /interface/bridge/port
 add bridge=bridge1 interface=ether2 pvid=1   comment="Trunk Switch/AP (Mgmt Native, VLAN 500,200 Tagged)"
 add bridge=bridge1 interface=ether3 pvid=1   comment="Server NetMonitor (FreeRADIUS + AdGuard - Mgmt)"
-add bridge=bridge1 interface=ether4 pvid=500 comment="LAN Port / 802.1X"
-add bridge=bridge1 interface=ether5 pvid=500 comment="LAN Port / 802.1X"
+add bridge=bridge1 interface=ether4 pvid=1 edge=yes hw=no frame-types=admit-all comment="LAN Port / 802.1X Dynamic VLAN"
+add bridge=bridge1 interface=ether5 pvid=1 edge=yes hw=no frame-types=admit-all comment="LAN Port / 802.1X Dynamic VLAN"
 add bridge=bridge1 interface=ether6 pvid=500 comment="LAN BOD"
 add bridge=bridge1 interface=ether7 pvid=500 comment="LAN BOD"
 add bridge=bridge1 interface=ether8 pvid=200 comment="LAN Guest"
 add bridge=bridge1 interface=ether9 pvid=500 comment="LAN BOD"
 
-# VLAN 1 (Mgmt) otomatis untagged pada bridge1, ether2, dan ether3 (pvid=1)
+# JANGAN masukkan port dot1x (ether4/ether5) ke untagged statis!
+# RouterOS dot1x akan menambahkan port secara dinamis ke VLAN dari atribut
+# FreeRADIUS Tunnel-Private-Group-Id.
 /interface/bridge/vlan
-add bridge=bridge1 vlan-ids=500 tagged=bridge1,ether2 untagged=ether4,ether5,ether6,ether7,ether9 comment="VLAN 500 BOD"
-add bridge=bridge1 vlan-ids=200 tagged=bridge1,ether2 untagged=ether8 comment="VLAN 200 Guest"
+add bridge=bridge1 vlan-ids=1   untagged=bridge1,ether2,ether3 comment="VLAN 1 Mgmt (bridge1)"
+add bridge=bridge1 vlan-ids=500 tagged=bridge1,ether2 untagged=ether6,ether7,ether9 comment="VLAN 500 BOD (JANGAN masukkan port dot1x ether4/ether5 ke untagged statis)"
+add bridge=bridge1 vlan-ids=200 tagged=bridge1,ether2 untagged=ether8 comment="VLAN 200 Guest (port dot1x dinamis)"
 
 # ------------------------------------------------------------------------------
 # 3. IP Address, Pool & DHCP Server (DNS wajib mengarah ke AdGuard 10.61.32.10)
@@ -163,9 +171,14 @@ set accept=yes port=3799
 # ------------------------------------------------------------------------------
 # Pastikan Switch/NIC Client mendukung IEEE 802.1X (EAP-PEAP / MSCHAPv2).
 # FreeRADIUS akan mengembalikan Tunnel-Private-Group-Id (1/500/200) & Mikrotik-Rate-Limit.
-# PENTING: JANGAN set `reject-vlan-id=200`! Karena vlan200-guest memiliki akses
-# internet, reject-vlan-id=200 menyebabkan user LAN yang di-suspend/diputus tetap
-# mendapat internet lewat VLAN 200. Biarkan tanpa reject-vlan-id agar port diblokir.
+# PENTING:
+# 1. VLAN ID pada setiap Role di Dashboard NetMonitor (/roles) WAJIB cocok
+#    dengan VLAN ID yang ada di RB3011 (1, 500, 200). Role bawaan seed awal
+#    (10, 20, 99) TIDAK memiliki /interface/vlan & DHCP Server di RB3011 ini,
+#    sehingga client akan sukses Access-Accept tetapi mendapat IP 169.254.x.x!
+# 2. JANGAN set `reject-vlan-id=200`! Karena vlan200-guest memiliki akses
+#    internet, reject-vlan-id=200 menyebabkan user LAN yang di-suspend/diputus tetap
+#    mendapat internet lewat VLAN 200. Biarkan tanpa reject-vlan-id agar port diblokir.
 /interface/dot1x/server
 add interface=ether4 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether4"
 add interface=ether5 auth-types=dot1x accounting=yes interim-update=1m radius-mac-format=XX:XX:XX:XX:XX:XX comment="802.1X Dynamic VLAN ether5"
@@ -224,18 +237,27 @@ set dhcp-vlan200 lease-script=netmonitor-dhcp-sync
 set bridge1 vlan-filtering=yes
 
 # ------------------------------------------------------------------------------
-# 9. Logging RADIUS untuk Troubleshooting
+# 9. Logging RADIUS & Dot1X untuk Troubleshooting
 # ------------------------------------------------------------------------------
 /system/logging
 add topics=radius,debug action=memory prefix=RADIUS
+add topics=dot1x,debug action=memory prefix=DOT1X
 
 # ------------------------------------------------------------------------------
 # PERINTAH VERIFIKASI (jalankan di Terminal RouterOS v7):
 #   /interface/bridge/vlan/print
+#   /interface/bridge/port/print
+#   /ip/dhcp-server/print
 #   /radius/print
 #   /radius/monitor 0 once
 #   /radius/incoming/print
 #   /interface/dot1x/server/print
-#   /log/print where topics~"radius"
+#   /interface/dot1x/server/active/print detail
+#   /log/print where topics~"dot1x|radius"
 #   /ip/firewall/nat/print stats
+#
+# PATCH CEPAT UNTUK RB3011 YANG SUDAH TERPASANG (tanpa import ulang seluruh .rsc):
+#   /interface/bridge/port set [find interface=ether4] pvid=1 edge=yes hw=no frame-types=admit-all
+#   /interface/bridge/port set [find interface=ether5] pvid=1 edge=yes hw=no frame-types=admit-all
+#   /interface/bridge/vlan set [find bridge=bridge1 vlan-ids=500] untagged=ether6,ether7,ether9
 # ------------------------------------------------------------------------------

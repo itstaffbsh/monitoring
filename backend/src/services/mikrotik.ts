@@ -1,6 +1,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import type { DbClient } from '../db/index.js'
+import type { RoleRow } from '../types.js'
 import { getRuntimeSettings } from './settings.js'
 
 export function normalizeIp(ip?: string | null): string | null {
@@ -601,5 +602,473 @@ export async function forceDisconnectOnMikrotikApi(
     flushedConnections,
     messages,
     ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
+  }
+}
+
+export interface Dot1xDiagnosticItem {
+  severity: 'ok' | 'warning' | 'error'
+  title: string
+  detail: string
+  fix?: string
+}
+
+export interface MikrotikDot1xDiagnosticResult {
+  connected: boolean
+  issues: Dot1xDiagnosticItem[]
+  summary: {
+    bridges: Array<{ name: string; vlanFiltering: boolean; pvid: number }>
+    dot1xPorts: Array<{ interface: string; authTypes: string; rejectVlanId?: string; edge?: string; pvid?: string; hw?: string }>
+    dot1xActive: Array<{ interface: string; username: string; macAddress: string; vlanId: string; status: string }>
+    dhcpVlans: Array<{ vlanId: number; interface: string; dhcpServer: string; pool: string }>
+    rolesCheck: Array<{ id: number; name: string; slug: string; vlanId: number; radiusVlanId: string | null; hasDhcpOnRouter: boolean; inBridgeVlan: boolean }>
+  }
+  error?: string
+}
+
+function isRouterOsTrue(val: unknown): boolean {
+  if (typeof val === 'boolean') return val
+  if (typeof val === 'string') return val.trim().toLowerCase() === 'true' || val.trim().toLowerCase() === 'yes'
+  return false
+}
+
+function parseCsvList(val?: string | null): string[] {
+  if (!val) return []
+  return val
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function parseVlanIdList(val?: string | null): number[] {
+  if (!val) return []
+  const ids = new Set<number>()
+  for (const token of parseCsvList(val)) {
+    const rangeMatch = token.match(/^(\d+)\s*-\s*(\d+)$/)
+    if (rangeMatch) {
+      const start = Number(rangeMatch[1])
+      const end = Number(rangeMatch[2])
+      if (Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end <= 4094 && start <= end) {
+        for (let v = start; v <= end; v++) ids.add(v)
+      }
+      continue
+    }
+    const num = Number(token)
+    if (Number.isInteger(num) && num >= 1 && num <= 4094) {
+      ids.add(num)
+    }
+  }
+  return Array.from(ids)
+}
+
+interface MikrotikBridgeRow {
+  name?: string
+  'vlan-filtering'?: string | boolean
+  pvid?: string | number
+}
+
+interface MikrotikBridgePortRow {
+  interface?: string
+  bridge?: string
+  pvid?: string | number
+  edge?: string
+  hw?: string | boolean
+  disabled?: string | boolean
+}
+
+interface MikrotikBridgeVlanRow {
+  bridge?: string
+  'vlan-ids'?: string
+  tagged?: string
+  untagged?: string
+  'current-tagged'?: string
+  dynamic?: string | boolean
+  disabled?: string | boolean
+}
+
+interface MikrotikVlanInterfaceRow {
+  name?: string
+  interface?: string
+  'vlan-id'?: string | number
+  disabled?: string | boolean
+}
+
+interface MikrotikDhcpServerRow {
+  name?: string
+  interface?: string
+  'address-pool'?: string
+  disabled?: string | boolean
+  invalid?: string | boolean
+}
+
+interface MikrotikDot1xServerRow {
+  interface?: string
+  'auth-types'?: string
+  'reject-vlan-id'?: string | number
+  disabled?: string | boolean
+}
+
+interface MikrotikDot1xActiveRow {
+  interface?: string
+  username?: string
+  'mac-address'?: string
+  'vlan-id'?: string | number
+  status?: string
+}
+
+export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1xDiagnosticResult> {
+  const settings = await getRuntimeSettings(db)
+  const reqOpts = {
+    url: settings.mikrotikApiUrl,
+    username: settings.mikrotikApiUsername,
+    password: settings.mikrotikApiPassword,
+    insecureTls: settings.mikrotikApiInsecureTls,
+    method: 'GET' as const,
+  }
+
+  const [roles, groupReplies] = await Promise.all([
+    db.query<RoleRow>('SELECT * FROM nm_roles ORDER BY vlan_id ASC, name ASC'),
+    db.query<{ groupname: string; attribute: string; value: string }>(
+      `SELECT groupname, attribute, value
+       FROM radgroupreply
+       WHERE attribute IN ('Tunnel-Type', 'Tunnel-Medium-Type', 'Tunnel-Private-Group-Id')`,
+    ),
+  ])
+
+  const groupAttrMap = new Map<string, Map<string, string[]>>()
+  for (const row of groupReplies) {
+    let attrMap = groupAttrMap.get(row.groupname)
+    if (!attrMap) {
+      attrMap = new Map<string, string[]>()
+      groupAttrMap.set(row.groupname, attrMap)
+    }
+    const vals = attrMap.get(row.attribute) || []
+    vals.push(String(row.value).trim())
+    attrMap.set(row.attribute, vals)
+  }
+
+  const emptySummary: MikrotikDot1xDiagnosticResult['summary'] = {
+    bridges: [],
+    dot1xPorts: [],
+    dot1xActive: [],
+    dhcpVlans: [],
+    rolesCheck: [],
+  }
+
+  const errors: string[] = []
+  async function safeGet<T>(label: string, path: string): Promise<T[]> {
+    try {
+      const res = await mikrotikRequest<T[]>({ ...reqOpts, path })
+      return Array.isArray(res) ? res : []
+    } catch (err) {
+      errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`)
+      return []
+    }
+  }
+
+  const [
+    bridgesRaw,
+    bridgePortsRaw,
+    bridgeVlansRaw,
+    vlanIfacesRaw,
+    dhcpServersRaw,
+    dot1xServersRaw,
+    dot1xActiveRaw,
+  ] = await Promise.all([
+    safeGet<MikrotikBridgeRow>('bridge', '/rest/interface/bridge'),
+    safeGet<MikrotikBridgePortRow>('bridge-port', '/rest/interface/bridge/port'),
+    safeGet<MikrotikBridgeVlanRow>('bridge-vlan', '/rest/interface/bridge/vlan'),
+    safeGet<MikrotikVlanInterfaceRow>('vlan', '/rest/interface/vlan'),
+    safeGet<MikrotikDhcpServerRow>('dhcp-server', '/rest/ip/dhcp-server'),
+    safeGet<MikrotikDot1xServerRow>('dot1x-server', '/rest/interface/dot1x/server'),
+    safeGet<MikrotikDot1xActiveRow>('dot1x-active', '/rest/interface/dot1x/server/active'),
+  ])
+
+  const connected =
+    bridgesRaw.length > 0 ||
+    bridgePortsRaw.length > 0 ||
+    bridgeVlansRaw.length > 0 ||
+    vlanIfacesRaw.length > 0 ||
+    dhcpServersRaw.length > 0 ||
+    dot1xServersRaw.length > 0 ||
+    errors.length < 7
+
+  if (!connected) {
+    return {
+      connected: false,
+      issues: [
+        {
+          severity: 'error',
+          title: 'Tidak dapat menghubungi MikroTik REST API',
+          detail: errors.join('; ') || `Gagal terhubung ke ${settings.mikrotikApiUrl}`,
+          fix: 'Aktifkan integrasi REST API di halaman Pengaturan, pastikan URL/username/password benar, dan coba Test Koneksi API.',
+        },
+      ],
+      summary: emptySummary,
+      error: errors.join('; '),
+    }
+  }
+
+  const issues: Dot1xDiagnosticItem[] = []
+  if (errors.length > 0) {
+    issues.push({
+      severity: 'warning',
+      title: 'Sebagian endpoint REST API gagal dibaca',
+      detail: errors.join('; '),
+    })
+  }
+
+  const bridges = bridgesRaw
+    .filter((b) => b.name)
+    .map((b) => ({
+      name: String(b.name),
+      vlanFiltering: isRouterOsTrue(b['vlan-filtering']),
+      pvid: Number(b.pvid || 1) || 1,
+    }))
+  const bridgeMap = new Map(bridges.map((b) => [b.name, b]))
+
+  const enabledBridgePorts = bridgePortsRaw.filter((p) => p.interface && !isRouterOsTrue(p.disabled))
+  const bridgePortByIface = new Map(enabledBridgePorts.map((p) => [String(p.interface), p]))
+
+  const enabledDot1xServers = dot1xServersRaw.filter((s) => s.interface && !isRouterOsTrue(s.disabled))
+  const dot1xPorts = enabledDot1xServers.map((s) => {
+    const iface = String(s.interface)
+    const bp = bridgePortByIface.get(iface)
+    const rejectRaw = s['reject-vlan-id'] !== undefined ? String(s['reject-vlan-id']).trim() : ''
+    return {
+      interface: iface,
+      authTypes: String(s['auth-types'] || 'dot1x'),
+      ...(rejectRaw && rejectRaw !== 'none' ? { rejectVlanId: rejectRaw } : {}),
+      ...(bp?.edge !== undefined ? { edge: String(bp.edge) } : {}),
+      ...(bp?.pvid !== undefined ? { pvid: String(bp.pvid) } : {}),
+      ...(bp?.hw !== undefined ? { hw: String(bp.hw) } : {}),
+    }
+  })
+
+  const dot1xActive = dot1xActiveRaw.map((a) => ({
+    interface: String(a.interface || '-'),
+    username: String(a.username || '-'),
+    macAddress: String(a['mac-address'] || '-'),
+    vlanId: a['vlan-id'] !== undefined && String(a['vlan-id']).trim() !== '' ? String(a['vlan-id']).trim() : '',
+    status: String(a.status || '-'),
+  }))
+
+  // 1. Cek vlan-filtering pada bridge yang menaungi port dot1x
+  const dot1xBridgeNames = new Set<string>()
+  for (const dp of dot1xPorts) {
+    const bp = bridgePortByIface.get(dp.interface)
+    if (bp?.bridge) dot1xBridgeNames.add(String(bp.bridge))
+  }
+  const bridgesToCheck = dot1xBridgeNames.size > 0
+    ? bridges.filter((b) => dot1xBridgeNames.has(b.name))
+    : bridges
+
+  let allBridgesFiltered = true
+  for (const b of bridgesToCheck) {
+    if (!b.vlanFiltering) {
+      allBridgesFiltered = false
+      issues.push({
+        severity: 'error',
+        title: `Bridge "${b.name}" belum mengaktifkan vlan-filtering`,
+        detail: 'Dynamic VLAN 802.1X (Tunnel-Private-Group-Id) tidak akan memindahkan port ke VLAN Role tanpa vlan-filtering=yes.',
+        fix: `/interface/bridge set [find name="${b.name}"] vlan-filtering=yes`,
+      })
+    }
+  }
+  if (bridgesToCheck.length > 0 && allBridgesFiltered) {
+    issues.push({
+      severity: 'ok',
+      title: 'Bridge VLAN Filtering aktif',
+      detail: `Bridge ${bridgesToCheck.map((b) => b.name).join(', ')} sudah mengaktifkan vlan-filtering=yes.`,
+    })
+  }
+
+  // 2. Cek konflik static untagged di /interface/bridge/vlan untuk port dot1x
+  const staticBridgeVlans = bridgeVlansRaw.filter(
+    (bv) => !isRouterOsTrue(bv.dynamic) && !isRouterOsTrue(bv.disabled),
+  )
+  for (const dp of dot1xPorts) {
+    for (const bv of staticBridgeVlans) {
+      const untaggedList = parseCsvList(bv.untagged)
+      if (!untaggedList.includes(dp.interface)) continue
+      const remaining = untaggedList.filter((u) => u !== dp.interface)
+      const vlanIdsStr = String(bv['vlan-ids'] || '')
+      const bridgeName = String(bv.bridge || '')
+      issues.push({
+        severity: 'error',
+        title: `Port 802.1X "${dp.interface}" ada di untagged statis VLAN ${vlanIdsStr}`,
+        detail: 'RouterOS dot1x harus memasukkan port secara dinamis ke VLAN dari FreeRADIUS. Entri untagged statis memicu konflik switching VLAN sehingga DHCP client gagal (169.254.x.x).',
+        fix: `/interface/bridge/vlan set [find bridge="${bridgeName}" vlan-ids=${vlanIdsStr}] untagged=${remaining.join(',') || '""'}`,
+      })
+    }
+  }
+
+  // 3. Cek edge=yes pada port bridge dot1x
+  for (const dp of dot1xPorts) {
+    const bp = bridgePortByIface.get(dp.interface)
+    if (!bp) continue
+    const edgeVal = String(bp.edge || '').trim().toLowerCase()
+    if (edgeVal !== 'yes' && edgeVal !== 'yes-discover') {
+      issues.push({
+        severity: 'warning',
+        title: `Port 802.1X "${dp.interface}" belum memakai edge=yes (saat ini: ${edgeVal || 'auto'})`,
+        detail: 'Delay RSTP pada port client dapat membuat request DHCP Discover Windows timeout (169.254.x.x) tepat setelah autentikasi 802.1X berhasil.',
+        fix: `/interface/bridge/port set [find interface="${dp.interface}"] pvid=1 edge=yes hw=no frame-types=admit-all`,
+      })
+    }
+  }
+
+  // 4. Cek reject-vlan-id pada server dot1x
+  for (const dp of dot1xPorts) {
+    if (dp.rejectVlanId) {
+      issues.push({
+        severity: 'warning',
+        title: `reject-vlan-id=${dp.rejectVlanId} aktif pada port 802.1X "${dp.interface}"`,
+        detail: 'Jika VLAN reject tersebut memiliki akses internet (mis. Guest VLAN), user yang ditolak/di-suspend tetap bisa mendapat internet.',
+        fix: `/interface/dot1x/server set [find interface="${dp.interface}"] !reject-vlan-id`,
+      })
+    }
+  }
+
+  // 5. Petakan DHCP server aktif ke VLAN ID
+  const vlanIfaceMap = new Map<string, number>()
+  for (const v of vlanIfacesRaw) {
+    if (!v.name || isRouterOsTrue(v.disabled)) continue
+    const vid = Number(v['vlan-id'])
+    if (Number.isInteger(vid) && vid >= 1 && vid <= 4094) {
+      vlanIfaceMap.set(String(v.name), vid)
+    }
+  }
+
+  const dhcpVlans: MikrotikDot1xDiagnosticResult['summary']['dhcpVlans'] = []
+  const dhcpVlanSet = new Set<number>()
+  for (const d of dhcpServersRaw) {
+    if (isRouterOsTrue(d.disabled) || isRouterOsTrue(d.invalid) || !d.interface) continue
+    const ifaceName = String(d.interface)
+    let vlanId: number | null = null
+    if (bridgeMap.has(ifaceName)) {
+      vlanId = bridgeMap.get(ifaceName)!.pvid || 1
+    } else if (vlanIfaceMap.has(ifaceName)) {
+      vlanId = vlanIfaceMap.get(ifaceName)!
+    }
+    if (vlanId !== null) {
+      dhcpVlanSet.add(vlanId)
+      dhcpVlans.push({
+        vlanId,
+        interface: ifaceName,
+        dhcpServer: String(d.name || ''),
+        pool: String(d['address-pool'] || ''),
+      })
+    }
+  }
+
+  // Kumpulan VLAN ID yang ter-tag ke bridge interface di /interface/bridge/vlan
+  const bridgeTaggedVlans = new Set<number>()
+  for (const bv of bridgeVlansRaw) {
+    if (isRouterOsTrue(bv.disabled)) continue
+    const bridgeName = String(bv.bridge || '')
+    const tagged = new Set([...parseCsvList(bv.tagged), ...parseCsvList(bv['current-tagged'])])
+    if (bridgeName && tagged.has(bridgeName)) {
+      for (const vid of parseVlanIdList(bv['vlan-ids'])) {
+        bridgeTaggedVlans.add(vid)
+      }
+    }
+  }
+
+  // 6. Cek konsistensi setiap Role (DB vs radgroupreply vs DHCP/Bridge VLAN RB3011)
+  const activeVlanListLabel = dhcpVlans.length > 0
+    ? dhcpVlans.map((d) => `VLAN ${d.vlanId} (${d.interface})`).join(', ')
+    : 'tidak ada DHCP Server aktif terdeteksi'
+
+  const rolesCheck: MikrotikDot1xDiagnosticResult['summary']['rolesCheck'] = []
+  for (const role of roles) {
+    const attrMap = groupAttrMap.get(role.slug)
+    const tType = attrMap?.get('Tunnel-Type') || []
+    const tMed = attrMap?.get('Tunnel-Medium-Type') || []
+    const tVlan = attrMap?.get('Tunnel-Private-Group-Id') || []
+    const radiusVlanId = tVlan.length > 0 ? tVlan.join(', ') : null
+    const attrsValid =
+      tType.length === 1 &&
+      tMed.length === 1 &&
+      tVlan.length === 1 &&
+      tVlan[0] === String(role.vlan_id)
+
+    if (!attrsValid) {
+      issues.push({
+        severity: 'error',
+        title: `Atribut FreeRADIUS untuk Role "${role.name}" (${role.slug}) tidak lengkap / tidak sinkron`,
+        detail: `Saat ini di radgroupreply: Tunnel-Type=[${tType.join(', ') || '-'}], Tunnel-Medium-Type=[${tMed.join(', ') || '-'}], Tunnel-Private-Group-Id=[${tVlan.join(', ') || '-'}], seharusnya VLAN ${role.vlan_id}.`,
+        fix: 'Klik tombol "Resync Role → RADIUS" di halaman Pengaturan.',
+      })
+    }
+
+    const hasDhcpOnRouter = dhcpVlanSet.has(role.vlan_id)
+    const inBridgeVlan = role.vlan_id === 1 ? true : bridgeTaggedVlans.has(role.vlan_id)
+    rolesCheck.push({
+      id: role.id,
+      name: role.name,
+      slug: role.slug,
+      vlanId: role.vlan_id,
+      radiusVlanId,
+      hasDhcpOnRouter,
+      inBridgeVlan,
+    })
+
+    if (!hasDhcpOnRouter || !inBridgeVlan) {
+      const reasons: string[] = []
+      if (!hasDhcpOnRouter) reasons.push(`tidak ada DHCP Server aktif untuk VLAN ${role.vlan_id}`)
+      if (!inBridgeVlan) reasons.push(`VLAN ${role.vlan_id} belum memiliki bridge interface di kolom tagged /interface/bridge/vlan`)
+      issues.push({
+        severity: 'error',
+        title: `Role "${role.name}" (VLAN ${role.vlan_id}) tidak cocok dengan VLAN/DHCP RB3011`,
+        detail: `${reasons.join(' dan ')}. User dengan Role ini akan sukses Access-Accept di log dashboard tetapi mendapat IP 169.254.x.x. DHCP VLAN aktif di RB3011: ${activeVlanListLabel}.`,
+        fix: `Ubah VLAN ID Role "${role.name}" di menu Role & VLAN agar cocok dengan RB3011 (${dhcpVlans.map((d) => d.vlanId).join('/') || 'buat VLAN + DHCP baru di RB3011'}), lalu Resync Role → RADIUS.`,
+      })
+    }
+  }
+
+  // 7. Cek sesi aktif 802.1X saat ini
+  if (dot1xActive.length > 0) {
+    const brokenActive = dot1xActive.filter((a) => {
+      if (!a.vlanId) return true
+      const vid = Number(a.vlanId)
+      return !Number.isInteger(vid) || !dhcpVlanSet.has(vid)
+    })
+    if (brokenActive.length > 0) {
+      issues.push({
+        severity: 'error',
+        title: `${brokenActive.length} sesi 802.1X aktif tidak mendapat VLAN DHCP yang valid`,
+        detail: brokenActive
+          .map((a) => `${a.interface} (${a.username || a.macAddress}): vlan-id=${a.vlanId || 'kosong'}, status=${a.status}`)
+          .join('; '),
+      })
+    } else {
+      issues.push({
+        severity: 'ok',
+        title: `${dot1xActive.length} sesi 802.1X aktif berada pada VLAN DHCP valid`,
+        detail: dot1xActive
+          .map((a) => `${a.interface} (${a.username}): VLAN ${a.vlanId} [${a.status}]`)
+          .join('; '),
+      })
+    }
+  }
+
+  if (issues.filter((i) => i.severity === 'error' || i.severity === 'warning').length === 0) {
+    issues.push({
+      severity: 'ok',
+      title: 'Konfigurasi 802.1X, Bridge VLAN, DHCP & Role selaras',
+      detail: `Tidak ditemukan masalah pada ${dot1xPorts.length} port dot1x dan ${roles.length} Role.`,
+    })
+  }
+
+  return {
+    connected: true,
+    issues,
+    summary: {
+      bridges,
+      dot1xPorts,
+      dot1xActive,
+      dhcpVlans,
+      rolesCheck,
+    },
   }
 }

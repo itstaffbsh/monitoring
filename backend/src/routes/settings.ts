@@ -4,10 +4,10 @@ import { env } from '../config.js'
 import { getDb } from '../db/index.js'
 import { backfillUnmappedDnsLogs, getAdGuardStatus } from '../services/adguard.js'
 import { demoTrafficTick } from '../services/bandwidth.js'
-import { syncMikrotikLeases, testMikrotikApi } from '../services/mikrotik.js'
-import { sendCoaDisconnect } from '../services/radius.js'
+import { syncMikrotikLeases, testMikrotikApi, diagnoseMikrotikDot1x } from '../services/mikrotik.js'
+import { sendCoaDisconnect, syncRoleToRadius } from '../services/radius.js'
 import { getRuntimeSettings, setSetting } from '../services/settings.js'
-import type { AppVariables } from '../types.js'
+import type { AppVariables, RoleRow } from '../types.js'
 
 const updateSettingsSchema = z.object({
   adguardUrl: z.string().trim().url('Format URL AdGuard tidak valid').optional(),
@@ -167,6 +167,26 @@ settingsRoutes.post('/sync-mikrotik-leases', async (c) => {
     ...leaseRes,
     backfilledDns,
     message: `Sinkronisasi selesai: ${leaseRes.dhcpCount} lease DHCP & ${leaseRes.arpCount} ARP tersimpan, ${backfilledDns} log DNS lama berhasil dipetakan.${leaseRes.error ? ` (Catatan: ${leaseRes.error})` : ''}`,
+  })
+})
+
+settingsRoutes.post('/diagnose-dot1x', async (c) => {
+  const db = getDb()
+  const result = await diagnoseMikrotikDot1x(db)
+  return c.json(result, result.connected ? 200 : 502)
+})
+
+settingsRoutes.post('/resync-radius-roles', async (c) => {
+  const db = getDb()
+  const roles = await db.query<RoleRow>('SELECT * FROM nm_roles ORDER BY vlan_id ASC, name ASC')
+  await db.transaction(async (tx) => {
+    for (const role of roles) {
+      await syncRoleToRadius(tx, role)
+    }
+  })
+  return c.json({
+    syncedRoles: roles.length,
+    message: `Berhasil menyinkronkan ulang ${roles.length} Role ke tabel FreeRADIUS radgroupreply.`,
   })
 })
 
