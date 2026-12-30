@@ -3,11 +3,11 @@
 Aplikasi monitoring jaringan dan manajemen user ringan berbasis **Nuxt 3** (frontend) + **Hono TypeScript** (backend) yang terintegrasi dengan **FreeRADIUS**, **AdGuard Home API**, dan **MikroTik RB3011UiAS-RM (RouterOS v7)**.
 
 ## Fitur Utama
-- **Manajemen User & Role/VLAN**: Tambah/edit/suspend user dengan email & password, lalu otomatis terpetakan ke Role → VLAN ID (`Tunnel-Private-Group-Id`), limit bandwidth (`Mikrotik-Rate-Limit`), dan address-list di tabel FreeRADIUS (`radcheck`, `radreply`, `radusergroup`, `radgroupreply`).
-- **Reset Password Tunggal & Massal**: Reset password satu per satu atau **semua sekaligus / per Role / user terpilih** dengan opsi password acak unik per user atau satu password bersama, ekspor **CSV kredensial baru**, audit log tanpa menyimpan password plaintext, dan opsi **RADIUS CoA Disconnect (UDP 3799)**.
-- **Monitoring Upload, Download & Bandwidth**: Grafik real-time & historis upload/download seluruh jaringan, distribusi trafik per VLAN, top user, serta monitoring sesi aktif `radacct`.
-- **Log Akses Website / DNS (AdGuard Home)**: Sinkronisasi `/control/querylog` AdGuard API yang otomatis **dikorelasikan dengan sesi user FreeRADIUS** (`client_ip` + waktu), lengkap dengan filter user/VLAN/domain/status (`allowed`/`blocked`), Top Domains, dan ekspor CSV.
-- **Panduan Lengkap MikroTik RB3011UiAS-RM (RouterOS v7)**: Skrip `.rsc` siap pakai dan panduan langkah demi langkah dalam Bahasa Indonesia.
+- **Manajemen User & Role**: Tambah/edit/suspend user dengan email & password, lalu otomatis terpetakan ke Role → `Mikrotik-Address-List`, limit bandwidth (`Mikrotik-Rate-Limit`), dan `Session-Timeout` di tabel FreeRADIUS (`radcheck`, `radreply`, `radusergroup`, `radgroupreply`) tanpa perlu menambah IP/Pool/Firewall baru di MikroTik.
+- **Reset Password Tunggal & Massal**: Reset password satu per satu atau **semua sekaligus / per Role / user terpilih** dengan opsi password acak unik per user atau satu password bersama, ekspor **CSV kredensial baru**, audit log tanpa menyimpan password plaintext, dan opsi **RADIUS CoA Disconnect (UDP 3799)** + batch REST API disconnect.
+- **Monitoring Upload, Download & Bandwidth**: Grafik real-time & historis upload/download seluruh jaringan, distribusi trafik per Role/segmen, top user, serta monitoring sesi aktif `radacct`.
+- **Log Akses Website / DNS (AdGuard Home)**: Sinkronisasi `/control/querylog` AdGuard API yang otomatis **dikorelasikan dengan sesi user FreeRADIUS** (`client_ip` asli `172.16.50.x` + waktu), lengkap dengan filter user/Role/domain/status (`allowed`/`blocked`), Top Domains, dan ekspor CSV.
+- **Audit & Pembersihan RB3011**: Deteksi otomatis IP sekunder, IP Pool, rule firewall, address-list statis, interface list, dan config 802.1X yang tidak terpakai di MikroTik RB3011UiAS-RM, lengkap dengan tombol pembersihan aman dari halaman Pengaturan.
 
 ## Struktur Proyek
 ```
@@ -19,7 +19,8 @@ d:\monitoring
 │   ├── freeradius/           # Konfigurasi SQL, EAP PEAP/TTLS, inner-tunnel Dynamic VLAN
 │   └── adguard/              # Template AdGuardHome.yaml (anonymize_client_ip: false)
 ├── mikrotik/
-│   └── rb3011-ros7-setup.rsc # Skrip konfigurasi RB3011UiAS-RM RouterOS v7
+│   ├── rb3011-ros7-setup.rsc         # Skrip bersih RB3011UiAS-RM Single-Subnet Hotspot (RouterOS v7)
+│   └── rb3011-opsi3-hotspot-patch.rsc # Skrip cleanup & optimasi idempoten untuk RB3011 yang sudah aktif
 ├── scripts/
 │   ├── setup-ubuntu-vbox.sh  # Auto-setup Ubuntu Server (VirtualBox Bridged Opsi A)
 │   └── apply-static-ip.sh    # Helper penerapan IP statis Netplan yang aman
@@ -62,7 +63,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Untuk panduan lengkap konfigurasi server Ubuntu, AdGuard Home, **MikroTik RB3011UiAS-RM RouterOS v7**, 802.1X Dynamic VLAN, Hotspot alternatif, dan troubleshooting, baca:
+Untuk panduan lengkap konfigurasi server Ubuntu, AdGuard Home, **MikroTik RB3011UiAS-RM RouterOS v7** (Hotspot Terpadu single-subnet `172.16.50.0/24`), dan troubleshooting, baca:
 - [docs/PANDUAN-VIRTUALBOX-BRIDGED.md](docs/PANDUAN-VIRTUALBOX-BRIDGED.md) *(deployment Ubuntu Server di VirtualBox — Opsi A Bridged LAN)*
 - [docs/PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md](docs/PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md)
 - [mikrotik/rb3011-ros7-setup.rsc](mikrotik/rb3011-ros7-setup.rsc)

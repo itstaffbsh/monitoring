@@ -3,8 +3,13 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { getDb, insertReturningId } from '../db/index.js'
 import { generateSecurePassword } from '../services/crypto.js'
-import { lookupIpByMac, normalizeIp } from '../services/mikrotik.js'
-import { disconnectUserSessions, removeUserFromRadius, syncUserToRadius } from '../services/radius.js'
+import { lookupIpByMac, lookupIpsByMacs, normalizeIp, normalizeMac } from '../services/mikrotik.js'
+import {
+  disconnectMultipleUserSessions,
+  disconnectUserSessions,
+  removeUserFromRadius,
+  syncUserToRadius,
+} from '../services/radius.js'
 import { rangeToCutoffIso, toNumber, type AppVariables, type RoleRow, type UserRow } from '../types.js'
 
 const createUserSchema = z.object({
@@ -161,17 +166,19 @@ userRoutes.post('/reset-passwords/bulk', async (c) => {
     }
   })
 
-  // Disconnect CoA setelah transaksi DB commit
+  // Disconnect CoA & MikroTik REST API secara batch setelah transaksi DB commit
   let totalSessionsClosed = 0
   let totalCoaAttempted = 0
   let totalCoaAck = 0
   if (d.disconnectActive) {
-    for (const u of targets) {
-      const res = await disconnectUserSessions(db, u.email, 'Bulk-Password-Reset')
-      totalSessionsClosed += res.closedCount
-      totalCoaAttempted += res.coaAttempted
-      totalCoaAck += res.coaAckCount
-    }
+    const discRes = await disconnectMultipleUserSessions(
+      db,
+      targets.map((u) => u.email),
+      'Bulk-Password-Reset',
+    )
+    totalSessionsClosed = discRes.sessionsClosed
+    totalCoaAttempted = discRes.coaAttempted
+    totalCoaAck = discRes.coaAck
   }
 
   return c.json({
@@ -254,57 +261,104 @@ userRoutes.get('/', async (c) => {
     listParams,
   )
 
-  const users = []
-  for (const u of rows) {
-    const [traffic, online, dns] = await Promise.all([
-      db.queryOne<{ up_bytes: number; down_bytes: number; last_seen: string | null }>(
-        `SELECT COALESCE(SUM(acctinputoctets), 0) AS up_bytes,
+  const users: Array<Record<string, unknown>> = []
+  if (rows.length > 0) {
+    const userIds = rows.map((u) => u.id)
+    const lowerEmails = Array.from(new Set(rows.map((u) => u.email.toLowerCase())))
+    const emailById = new Map(rows.map((u) => [u.id, u.email.toLowerCase()]))
+    const idPlaceholders = userIds.map((_, idx) => `$${idx + 1}`).join(', ')
+    const emailPlaceholders = lowerEmails.map((_, idx) => `$${idx + 1}`).join(', ')
+    const dnsEmailPlaceholders = lowerEmails.map((_, idx) => `$${userIds.length + idx + 1}`).join(', ')
+
+    const [trafficRows, onlineRows, dnsRows] = await Promise.all([
+      db.query<{ uname: string; up_bytes: number; down_bytes: number; last_seen: string | null }>(
+        `SELECT LOWER(username) AS uname,
+                COALESCE(SUM(acctinputoctets), 0) AS up_bytes,
                 COALESCE(SUM(acctoutputoctets), 0) AS down_bytes,
                 MAX(acctupdatetime) AS last_seen
-         FROM radacct WHERE LOWER(username) = LOWER($1)`,
-        [u.email],
+         FROM radacct
+         WHERE LOWER(username) IN (${emailPlaceholders})
+         GROUP BY LOWER(username)`,
+        lowerEmails,
       ),
-      db.queryOne<{ cnt: number; framedip: string | null; mac: string | null }>(
-        `SELECT COUNT(*) AS cnt, MAX(framedipaddress) AS framedip, MAX(callingstationid) AS mac
-         FROM radacct WHERE LOWER(username) = LOWER($1) AND acctstoptime IS NULL`,
-        [u.email],
+      db.query<{ uname: string; cnt: number; framedip: string | null; mac: string | null }>(
+        `SELECT LOWER(username) AS uname,
+                COUNT(*) AS cnt,
+                MAX(framedipaddress) AS framedip,
+                MAX(callingstationid) AS mac
+         FROM radacct
+         WHERE LOWER(username) IN (${emailPlaceholders}) AND acctstoptime IS NULL
+         GROUP BY LOWER(username)`,
+        lowerEmails,
       ),
-      db.queryOne<{ total: number; blocked: number }>(
-        `SELECT COUNT(*) AS total,
+      db.query<{ user_id: number | null; uname: string | null; total: number; blocked: number }>(
+        `SELECT user_id,
+                LOWER(username) AS uname,
+                COUNT(*) AS total,
                 SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
-         FROM nm_dns_logs WHERE user_id = $1 OR LOWER(username) = LOWER($2)`,
-        [u.id, u.email],
+         FROM nm_dns_logs
+         WHERE user_id IN (${idPlaceholders}) OR LOWER(username) IN (${dnsEmailPlaceholders})
+         GROUP BY user_id, LOWER(username)`,
+        [...userIds, ...lowerEmails],
       ),
     ])
 
-    const activeIp = normalizeIp(online?.framedip) || (await lookupIpByMac(db, online?.mac))
+    const trafficMap = new Map(trafficRows.map((t) => [t.uname, t]))
+    const onlineMap = new Map(onlineRows.map((o) => [o.uname, o]))
+    const macsNeedingIp = onlineRows
+      .filter((o) => !normalizeIp(o.framedip) && o.mac)
+      .map((o) => o.mac)
+    const dhcpIpMap = macsNeedingIp.length > 0
+      ? await lookupIpsByMacs(db, macsNeedingIp)
+      : new Map<string, string>()
 
-    users.push({
-      id: u.id,
-      fullName: u.full_name,
-      email: u.email,
-      department: u.department,
-      roleId: u.role_id,
-      roleName: u.role_name,
-      roleSlug: u.role_slug,
-      vlanId: u.vlan_id,
-      vlanName: u.vlan_name,
-      roleColor: u.role_color,
-      status: u.status,
-      staticIp: u.static_ip,
-      lastIp: activeIp || u.last_ip,
-      mustResetPassword: u.must_reset_password === 1,
-      passwordUpdatedAt: u.password_updated_at,
-      notes: u.notes,
-      createdAt: u.created_at,
-      updatedAt: u.updated_at,
-      online: toNumber(online?.cnt, 0) > 0,
-      totalUploadBytes: toNumber(traffic?.up_bytes, 0),
-      totalDownloadBytes: toNumber(traffic?.down_bytes, 0),
-      lastSeen: traffic?.last_seen || null,
-      dnsQueries: toNumber(dns?.total, 0),
-      blockedQueries: toNumber(dns?.blocked, 0),
-    })
+    const dnsByEmail = new Map<string, { total: number; blocked: number }>()
+    for (const d of dnsRows) {
+      const targetEmail =
+        (d.user_id !== null && d.user_id !== undefined ? emailById.get(toNumber(d.user_id)) : undefined) ||
+        (d.uname || '')
+      if (!targetEmail) continue
+      const cur = dnsByEmail.get(targetEmail) || { total: 0, blocked: 0 }
+      cur.total += toNumber(d.total, 0)
+      cur.blocked += toNumber(d.blocked, 0)
+      dnsByEmail.set(targetEmail, cur)
+    }
+
+    for (const u of rows) {
+      const lower = u.email.toLowerCase()
+      const traffic = trafficMap.get(lower)
+      const online = onlineMap.get(lower)
+      const dns = dnsByEmail.get(lower)
+      const normMac = normalizeMac(online?.mac)
+      const activeIp = normalizeIp(online?.framedip) || (normMac ? (dhcpIpMap.get(normMac) ?? null) : null)
+
+      users.push({
+        id: u.id,
+        fullName: u.full_name,
+        email: u.email,
+        department: u.department,
+        roleId: u.role_id,
+        roleName: u.role_name,
+        roleSlug: u.role_slug,
+        vlanId: u.vlan_id,
+        vlanName: u.vlan_name,
+        roleColor: u.role_color,
+        status: u.status,
+        staticIp: u.static_ip,
+        lastIp: activeIp || u.last_ip,
+        mustResetPassword: u.must_reset_password === 1,
+        passwordUpdatedAt: u.password_updated_at,
+        notes: u.notes,
+        createdAt: u.created_at,
+        updatedAt: u.updated_at,
+        online: toNumber(online?.cnt, 0) > 0,
+        totalUploadBytes: toNumber(traffic?.up_bytes, 0),
+        totalDownloadBytes: toNumber(traffic?.down_bytes, 0),
+        lastSeen: traffic?.last_seen || null,
+        dnsQueries: dns?.total ?? 0,
+        blockedQueries: dns?.blocked ?? 0,
+      })
+    }
   }
 
   return c.json({ users, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) })

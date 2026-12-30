@@ -4,7 +4,12 @@ import { env } from '../config.js'
 import { getDb } from '../db/index.js'
 import { backfillUnmappedDnsLogs, getAdGuardStatus } from '../services/adguard.js'
 import { demoTrafficTick } from '../services/bandwidth.js'
-import { syncMikrotikLeases, testMikrotikApi, diagnoseMikrotikSetup } from '../services/mikrotik.js'
+import {
+  cleanupMikrotikUnused,
+  diagnoseMikrotikSetup,
+  syncMikrotikLeases,
+  testMikrotikApi,
+} from '../services/mikrotik.js'
 import { sendCoaDisconnect, syncRoleToRadius } from '../services/radius.js'
 import { getRuntimeSettings, setSetting } from '../services/settings.js'
 import type { AppVariables, RoleRow } from '../types.js'
@@ -182,17 +187,68 @@ settingsRoutes.post('/diagnose-dot1x', async (c) => {
   return c.json(result, result.connected ? 200 : 502)
 })
 
-settingsRoutes.post('/resync-radius-roles', async (c) => {
+const cleanupSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        id: z.string().min(1),
+      }),
+    )
+    .optional(),
+  clearLegacyRolePools: z.boolean().optional().default(false),
+})
+
+settingsRoutes.post('/cleanup-mikrotik', async (c) => {
+  const rawBody = await c.req.json().catch(() => ({}))
+  const parsed = cleanupSchema.safeParse(rawBody || {})
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Parameter pembersihan tidak valid' }, 400)
+  }
   const db = getDb()
-  const roles = await db.query<RoleRow>('SELECT * FROM nm_roles ORDER BY vlan_id ASC, name ASC')
+  const result = await cleanupMikrotikUnused(db, parsed.data)
+  if (!result.diagnosis.connected) {
+    return c.json({ ...result, message: result.errors[0] || 'Gagal menghubungi MikroTik REST API.' }, 502)
+  }
+  const parts = [`${result.removedCount} item tidak terpakai berhasil dihapus dari RB3011.`]
+  if (result.clearedLegacyPools > 0) {
+    parts.push(`${result.clearedLegacyPools} Role dibersihkan dari Framed-Pool lama.`)
+  }
+  if (result.errors.length > 0) {
+    parts.push(`Catatan: ${result.errors.join('; ')}`)
+  }
+  return c.json({
+    ...result,
+    message: parts.join(' '),
+  })
+})
+
+settingsRoutes.post('/resync-radius-roles', async (c) => {
+  const rawBody = (await c.req.json().catch(() => ({}))) as { clearLegacyPools?: boolean }
+  const clearLegacyPools = Boolean(rawBody?.clearLegacyPools)
+  const db = getDb()
+  let clearedPools = 0
+
   await db.transaction(async (tx) => {
+    if (clearLegacyPools) {
+      const upd = await tx.execute(
+        `UPDATE nm_roles SET mikrotik_ip_pool = '', updated_at = $1 WHERE mikrotik_ip_pool IS NOT NULL AND mikrotik_ip_pool <> ''`,
+        [new Date().toISOString()],
+      )
+      clearedPools = upd.rowCount
+    }
+    const roles = await tx.query<RoleRow>('SELECT * FROM nm_roles ORDER BY vlan_id ASC, name ASC')
     for (const role of roles) {
       await syncRoleToRadius(tx, role)
     }
   })
+  const syncedRoles = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM nm_roles'))?.cnt ?? 0
   return c.json({
-    syncedRoles: roles.length,
-    message: `Berhasil menyinkronkan ulang ${roles.length} Role ke tabel FreeRADIUS radgroupreply.`,
+    syncedRoles: Number(syncedRoles),
+    clearedPools,
+    message: clearLegacyPools
+      ? `Berhasil menghapus Framed-Pool lama (${clearedPools} Role) & menyinkronkan ulang ${syncedRoles} Role ke tabel FreeRADIUS radgroupreply.`
+      : `Berhasil menyinkronkan ulang ${syncedRoles} Role ke tabel FreeRADIUS radgroupreply.`,
   })
 })
 

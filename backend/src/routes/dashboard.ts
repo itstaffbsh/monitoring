@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { env } from '../config.js'
 import { getDb } from '../db/index.js'
 import { getAdGuardStatus, getAdGuardSyncState } from '../services/adguard.js'
-import { lookupIpByMac, normalizeIp } from '../services/mikrotik.js'
+import { lookupIpsByMacs, normalizeIp, normalizeMac } from '../services/mikrotik.js'
 import { getRuntimeSettings } from '../services/settings.js'
 import { rangeToCutoffIso, toNumber, type AppVariables } from '../types.js'
 
@@ -48,9 +48,11 @@ dashboardRoutes.get('/overview', async (c) => {
     db.query<{ username: string; rx_bps: number; tx_bps: number; sampled_at: string }>(
       `SELECT s.username, s.rx_bps, s.tx_bps, s.sampled_at
        FROM nm_bandwidth_samples s
+       INNER JOIN radacct a ON a.acctuniqueid = s.acctuniqueid AND a.acctstoptime IS NULL
        INNER JOIN (
          SELECT acctuniqueid, MAX(sampled_at) AS max_ts
          FROM nm_bandwidth_samples
+         WHERE acctuniqueid IN (SELECT acctuniqueid FROM radacct WHERE acctstoptime IS NULL)
          GROUP BY acctuniqueid
        ) latest ON latest.acctuniqueid = s.acctuniqueid AND latest.max_ts = s.sampled_at`,
     ),
@@ -157,45 +159,56 @@ dashboardRoutes.get('/vlan-traffic', async (c) => {
   const range = c.req.query('range') || '24h'
   const cutoff = rangeToCutoffIso(range)
 
-  const roles = await db.query<{
-    id: number
-    name: string
-    slug: string
-    vlan_id: number
-    vlan_name: string
-    subnet_cidr: string
-    color: string
-  }>('SELECT id, name, slug, vlan_id, vlan_name, subnet_cidr, color FROM nm_roles ORDER BY vlan_id ASC')
+  const [roles, userCounts, onlineCounts, trafficRows, dnsRows] = await Promise.all([
+    db.query<{
+      id: number
+      name: string
+      slug: string
+      vlan_id: number
+      vlan_name: string
+      subnet_cidr: string
+      color: string
+    }>('SELECT id, name, slug, vlan_id, vlan_name, subnet_cidr, color FROM nm_roles ORDER BY vlan_id ASC'),
+    db.query<{ role_id: number; cnt: number }>(
+      'SELECT role_id, COUNT(*) AS cnt FROM nm_users GROUP BY role_id',
+    ),
+    db.query<{ role_id: number; cnt: number }>(
+      `SELECT u.role_id, COUNT(*) AS cnt
+       FROM radacct a
+       JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
+       WHERE a.acctstoptime IS NULL
+       GROUP BY u.role_id`,
+    ),
+    db.query<{ role_id: number; up_bytes: number; down_bytes: number }>(
+      `SELECT u.role_id,
+              COALESCE(SUM(a.acctinputoctets), 0) AS up_bytes,
+              COALESCE(SUM(a.acctoutputoctets), 0) AS down_bytes
+       FROM radacct a
+       JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
+       WHERE a.acctstarttime >= $1 OR a.acctstoptime IS NULL
+       GROUP BY u.role_id`,
+      [cutoff],
+    ),
+    db.query<{ role_id: number; total: number; blocked: number }>(
+      `SELECT role_id,
+              COUNT(*) AS total,
+              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+       FROM nm_dns_logs
+       WHERE role_id IS NOT NULL AND queried_at >= $1
+       GROUP BY role_id`,
+      [cutoff],
+    ),
+  ])
 
-  const result = []
-  for (const r of roles) {
-    const [uCount, online, traffic, dns] = await Promise.all([
-      db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM nm_users WHERE role_id = $1', [r.id]),
-      db.queryOne<{ cnt: number }>(
-        `SELECT COUNT(*) AS cnt
-         FROM radacct a
-         JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
-         WHERE u.role_id = $1 AND a.acctstoptime IS NULL`,
-        [r.id],
-      ),
-      db.queryOne<{ up_bytes: number; down_bytes: number }>(
-        `SELECT COALESCE(SUM(a.acctinputoctets), 0) AS up_bytes,
-                COALESCE(SUM(a.acctoutputoctets), 0) AS down_bytes
-         FROM radacct a
-         JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
-         WHERE u.role_id = $1 AND (a.acctstarttime >= $2 OR a.acctstoptime IS NULL)`,
-        [r.id, cutoff],
-      ),
-      db.queryOne<{ total: number; blocked: number }>(
-        `SELECT COUNT(*) AS total,
-                SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
-         FROM nm_dns_logs
-         WHERE role_id = $1 AND queried_at >= $2`,
-        [r.id, cutoff],
-      ),
-    ])
+  const userCountMap = new Map(userCounts.map((r) => [toNumber(r.role_id), toNumber(r.cnt)]))
+  const onlineCountMap = new Map(onlineCounts.map((r) => [toNumber(r.role_id), toNumber(r.cnt)]))
+  const trafficMap = new Map(trafficRows.map((r) => [toNumber(r.role_id), r]))
+  const dnsMap = new Map(dnsRows.map((r) => [toNumber(r.role_id), r]))
 
-    result.push({
+  const result = roles.map((r) => {
+    const t = trafficMap.get(r.id)
+    const d = dnsMap.get(r.id)
+    return {
       roleId: r.id,
       roleName: r.name,
       slug: r.slug,
@@ -203,14 +216,14 @@ dashboardRoutes.get('/vlan-traffic', async (c) => {
       vlanName: r.vlan_name,
       subnetCidr: r.subnet_cidr,
       color: r.color,
-      userCount: toNumber(uCount?.cnt, 0),
-      onlineCount: toNumber(online?.cnt, 0),
-      uploadBytes: toNumber(traffic?.up_bytes, 0),
-      downloadBytes: toNumber(traffic?.down_bytes, 0),
-      dnsQueries: toNumber(dns?.total, 0),
-      blockedQueries: toNumber(dns?.blocked, 0),
-    })
-  }
+      userCount: userCountMap.get(r.id) ?? 0,
+      onlineCount: onlineCountMap.get(r.id) ?? 0,
+      uploadBytes: toNumber(t?.up_bytes, 0),
+      downloadBytes: toNumber(t?.down_bytes, 0),
+      dnsQueries: toNumber(d?.total, 0),
+      blockedQueries: toNumber(d?.blocked, 0),
+    }
+  })
 
   return c.json({ range, vlans: result })
 })
@@ -252,25 +265,40 @@ dashboardRoutes.get('/active-sessions', async (c) => {
      ORDER BY (COALESCE(a.acctinputoctets, 0) + COALESCE(a.acctoutputoctets, 0)) DESC`,
   )
 
-  const sessions = []
-  for (const s of rows) {
-    const [bw, dhcpIp] = await Promise.all([
-      db.queryOne<{ rx_bps: number; tx_bps: number; sampled_at: string }>(
-        `SELECT rx_bps, tx_bps, sampled_at
+  // Batch latest bandwidth sample per active acctuniqueid & DHCP IP fallback
+  const bwMap = new Map<string, { rx_bps: number; tx_bps: number }>()
+  if (rows.length > 0) {
+    const bwRows = await db.query<{ acctuniqueid: string; rx_bps: number; tx_bps: number; sampled_at: string }>(
+      `SELECT s.acctuniqueid, s.rx_bps, s.tx_bps, s.sampled_at
+       FROM nm_bandwidth_samples s
+       INNER JOIN (
+         SELECT acctuniqueid, MAX(sampled_at) AS max_ts
          FROM nm_bandwidth_samples
-         WHERE acctuniqueid = $1
-         ORDER BY sampled_at DESC
-         LIMIT 1`,
-        [s.acctuniqueid],
-      ),
-      normalizeIp(s.framedipaddress) ? Promise.resolve(null) : lookupIpByMac(db, s.callingstationid),
-    ])
+         WHERE acctuniqueid IN (SELECT acctuniqueid FROM radacct WHERE acctstoptime IS NULL)
+         GROUP BY acctuniqueid
+       ) latest ON latest.acctuniqueid = s.acctuniqueid AND latest.max_ts = s.sampled_at`,
+    )
+    for (const b of bwRows) {
+      bwMap.set(b.acctuniqueid, { rx_bps: toNumber(b.rx_bps, 0), tx_bps: toNumber(b.tx_bps, 0) })
+    }
+  }
 
+  const macsNeedingIp = rows
+    .filter((s) => !normalizeIp(s.framedipaddress) && s.callingstationid)
+    .map((s) => s.callingstationid)
+  const dhcpIpMap = macsNeedingIp.length > 0
+    ? await lookupIpsByMacs(db, macsNeedingIp)
+    : new Map<string, string>()
+
+  const sessions = rows.map((s) => {
+    const bw = bwMap.get(s.acctuniqueid)
     const radiusIp = normalizeIp(s.framedipaddress)
+    const normMac = normalizeMac(s.callingstationid)
+    const dhcpIp = !radiusIp && normMac ? (dhcpIpMap.get(normMac) ?? null) : null
     const framedIp = radiusIp || dhcpIp || '-'
     const ipSource: 'radius' | 'dhcp' | 'none' = radiusIp ? 'radius' : dhcpIp ? 'dhcp' : 'none'
 
-    sessions.push({
+    return {
       id: toNumber(s.radacctid, 0),
       acctSessionId: s.acctsessionid,
       acctUniqueId: s.acctuniqueid,
@@ -293,10 +321,10 @@ dashboardRoutes.get('/active-sessions', async (c) => {
       durationSec: toNumber(s.acctsessiontime, 0),
       uploadBytes: toNumber(s.acctinputoctets, 0),
       downloadBytes: toNumber(s.acctoutputoctets, 0),
-      uploadBps: toNumber(bw?.rx_bps, 0),
-      downloadBps: toNumber(bw?.tx_bps, 0),
-    })
-  }
+      uploadBps: bw?.rx_bps ?? 0,
+      downloadBps: bw?.tx_bps ?? 0,
+    }
+  })
 
   return c.json({ sessions })
 })
@@ -341,18 +369,22 @@ dashboardRoutes.get('/top-users', async (c) => {
     [cutoff],
   )
 
-  const enriched = []
-  for (const u of users) {
-    const dns = await db.queryOne<{ total: number; blocked: number }>(
-      `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
-       FROM nm_dns_logs
-       WHERE user_id = $1 AND queried_at >= $2`,
-      [u.id, cutoff],
-    )
+  const dnsRows = await db.query<{ user_id: number; total: number; blocked: number }>(
+    `SELECT user_id,
+            COUNT(*) AS total,
+            SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+     FROM nm_dns_logs
+     WHERE user_id IS NOT NULL AND queried_at >= $1
+     GROUP BY user_id`,
+    [cutoff],
+  )
+  const dnsMap = new Map(dnsRows.map((d) => [toNumber(d.user_id), d]))
+
+  const enriched = users.map((u) => {
+    const dns = dnsMap.get(u.id)
     const up = toNumber(u.upload_bytes, 0)
     const down = toNumber(u.download_bytes, 0)
-    enriched.push({
+    return {
       id: u.id,
       fullName: u.full_name,
       email: u.email,
@@ -369,8 +401,8 @@ dashboardRoutes.get('/top-users', async (c) => {
       online: toNumber(u.online_count, 0) > 0,
       dnsQueries: toNumber(dns?.total, 0),
       blockedQueries: toNumber(dns?.blocked, 0),
-    })
-  }
+    }
+  })
 
   enriched.sort((a, b) => b.totalBytes - a.totalBytes)
   return c.json({ range, users: enriched.slice(0, limit) })

@@ -175,7 +175,7 @@ export async function correlateIpToUser(
     if (user) return user
   }
 
-  // Prioritas 2: korelasi LAN 802.1X melalui tabel DHCP/ARP lease (IP -> MAC -> radacct.callingstationid)
+  // Prioritas 2: korelasi melalui tabel DHCP/ARP lease (IP -> MAC -> radacct.callingstationid)
   const mac = await lookupMacByIp(db, clientIp)
   if (mac) {
     const variants = macVariants(mac)
@@ -254,7 +254,7 @@ export async function backfillUnmappedDnsLogs(
   if (rows.length === 0) return 0
 
   const cache = new Map<string, MatchedUser | null>()
-  let updated = 0
+  const updates: Array<{ id: number; matched: MatchedUser }> = []
 
   for (const row of rows) {
     const ip = normalizeIp(row.client_ip)
@@ -272,15 +272,23 @@ export async function backfillUnmappedDnsLogs(
     }
 
     if (!matched) continue
-
-    const res = await db.execute(
-      `UPDATE nm_dns_logs
-       SET user_id = $1, username = $2, role_id = $3, vlan_id = $4
-       WHERE id = $5 AND user_id IS NULL`,
-      [matched.user_id, matched.username, matched.role_id, matched.vlan_id, row.id],
-    )
-    updated += res.rowCount
+    updates.push({ id: row.id, matched })
   }
+
+  if (updates.length === 0) return 0
+
+  let updated = 0
+  await db.transaction(async (tx) => {
+    for (const u of updates) {
+      const res = await tx.execute(
+        `UPDATE nm_dns_logs
+         SET user_id = $1, username = $2, role_id = $3, vlan_id = $4
+         WHERE id = $5 AND user_id IS NULL`,
+        [u.matched.user_id, u.matched.username, u.matched.role_id, u.matched.vlan_id, u.id],
+      )
+      updated += res.rowCount
+    }
+  })
 
   return updated
 }
@@ -456,10 +464,21 @@ export async function syncAdGuardQueryLogs(
 
     const payload = (await res.json()) as { data?: AdGuardQueryLogItem[] }
     const items = payload.data ?? []
-    let synced = 0
+
+    // 1. Normalisasi dan hitung externalKey untuk semua item lebih dulu
+    interface PreparedDnsRow {
+      externalKey: string
+      queriedAt: string
+      clientIp: string
+      domain: string
+      queryType: string
+      status: 'allowed' | 'blocked'
+      reason: string
+      rule: string
+      elapsedMs: number
+    }
+    const prepared: PreparedDnsRow[] = []
     let skipped = 0
-    let mapped = 0
-    let unmapped = 0
 
     for (const item of items) {
       const domain = item.question?.name?.replace(/\.$/, '').toLowerCase()
@@ -469,7 +488,6 @@ export async function syncAdGuardQueryLogs(
         skipped++
         continue
       }
-
       const queryType = item.question?.type || 'A'
       const reason = item.reason || ''
       const status: 'allowed' | 'blocked' = isBlockedReason(reason) ? 'blocked' : 'allowed'
@@ -477,42 +495,103 @@ export async function syncAdGuardQueryLogs(
       const elapsedMs = Number(item.elapsedMs ?? 0)
       const externalKey = sha256(`${queriedAt}|${clientIp}|${domain}|${queryType}|${reason}`)
 
-      const matched = await correlateIpToUser(db, clientIp, queriedAt)
-      if (matched) mapped++
-      else unmapped++
-
-      const insertRes = await db.execute(
-        `INSERT INTO nm_dns_logs
-          (external_key, queried_at, client_ip, user_id, username, role_id, vlan_id, domain, query_type, status, reason, rule, elapsed_ms)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (external_key) DO UPDATE SET
-           user_id = EXCLUDED.user_id,
-           username = EXCLUDED.username,
-           role_id = EXCLUDED.role_id,
-           vlan_id = EXCLUDED.vlan_id
-         WHERE nm_dns_logs.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL`,
-        [
-          externalKey,
-          queriedAt,
-          clientIp,
-          matched?.user_id ?? null,
-          matched?.username ?? null,
-          matched?.role_id ?? null,
-          matched?.vlan_id ?? null,
-          domain,
-          queryType,
-          status,
-          reason,
-          rule,
-          Number.isFinite(elapsedMs) ? elapsedMs : 0,
-        ],
-      )
-
-      if (insertRes.rowCount > 0) synced++
-      else skipped++
+      prepared.push({
+        externalKey,
+        queriedAt,
+        clientIp,
+        domain,
+        queryType,
+        status,
+        reason,
+        rule,
+        elapsedMs: Number.isFinite(elapsedMs) ? elapsedMs : 0,
+      })
     }
 
-    const backfilled = await backfillUnmappedDnsLogs(db)
+    // 2. Batch cek key yang sudah tersimpan & sudah terpetakan agar skip correlateIpToUser
+    const alreadyMappedKeys = new Set<string>()
+    const uniqueKeys = Array.from(new Set(prepared.map((p) => p.externalKey)))
+    const chunkSize = 100
+    for (let i = 0; i < uniqueKeys.length; i += chunkSize) {
+      const chunk = uniqueKeys.slice(i, i + chunkSize)
+      const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ')
+      const existingRows = await db.query<{ external_key: string; user_id: number | null }>(
+        `SELECT external_key, user_id FROM nm_dns_logs WHERE external_key IN (${placeholders})`,
+        chunk,
+      )
+      for (const er of existingRows) {
+        if (er.user_id !== null && er.user_id !== undefined) {
+          alreadyMappedKeys.add(er.external_key)
+        }
+      }
+    }
+
+    // 3. Korelasikan hanya row baru / belum terpetakan dengan cache per (IP, 5-menit)
+    const correlationCache = new Map<string, MatchedUser | null>()
+    const toInsert: Array<{ row: PreparedDnsRow; matched: MatchedUser | null }> = []
+    let mapped = 0
+    let unmapped = 0
+
+    for (const row of prepared) {
+      if (alreadyMappedKeys.has(row.externalKey)) {
+        skipped++
+        continue
+      }
+      const ts = new Date(row.queriedAt).getTime()
+      const bucket = Number.isFinite(ts) ? Math.floor(ts / (5 * 60_000)) : 0
+      const cacheKey = `${row.clientIp}|${bucket}`
+
+      let matched: MatchedUser | null
+      if (correlationCache.has(cacheKey)) {
+        matched = correlationCache.get(cacheKey)!
+      } else {
+        matched = await correlateIpToUser(db, row.clientIp, row.queriedAt)
+        correlationCache.set(cacheKey, matched)
+      }
+
+      if (matched) mapped++
+      else unmapped++
+      toInsert.push({ row, matched })
+    }
+
+    // 4. Batch insert dalam 1 transaksi DB
+    let synced = 0
+    if (toInsert.length > 0) {
+      await db.transaction(async (tx) => {
+        for (const { row, matched } of toInsert) {
+          const insertRes = await tx.execute(
+            `INSERT INTO nm_dns_logs
+              (external_key, queried_at, client_ip, user_id, username, role_id, vlan_id, domain, query_type, status, reason, rule, elapsed_ms)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (external_key) DO UPDATE SET
+               user_id = EXCLUDED.user_id,
+               username = EXCLUDED.username,
+               role_id = EXCLUDED.role_id,
+               vlan_id = EXCLUDED.vlan_id
+             WHERE nm_dns_logs.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL`,
+            [
+              row.externalKey,
+              row.queriedAt,
+              row.clientIp,
+              matched?.user_id ?? null,
+              matched?.username ?? null,
+              matched?.role_id ?? null,
+              matched?.vlan_id ?? null,
+              row.domain,
+              row.queryType,
+              row.status,
+              row.reason,
+              row.rule,
+              row.elapsedMs,
+            ],
+          )
+          if (insertRes.rowCount > 0) synced++
+          else skipped++
+        }
+      })
+    }
+
+    const backfilled = (unmapped > 0 || synced > 0) ? await backfillUnmappedDnsLogs(db) : 0
 
     adguardSyncState.lastSyncAt = new Date().toISOString()
     adguardSyncState.lastError = null

@@ -20,13 +20,12 @@ flowchart LR
     end
 ```
 
-### Skema IP Default
+### Skema IP Default (Hotspot Terpadu Single-Subnet)
 | Peran | VLAN | Subnet / Alamat IP | Keterangan |
 |---|---|---|---|
 | Gateway MikroTik RB3011 | VLAN 10 Mgmt | `10.71.32.1/24` | NAS RADIUS & CoA (`UDP 3799`) |
 | **Ubuntu Server VM (NetMonitor)** | **VLAN 10 Mgmt** | **`10.71.32.10/24`** | FreeRADIUS, AdGuard DNS, Dashboard, API |
-| VLAN BOD | VLAN 20 | `10.50.22.0/24` | DNS diarahkan ke `10.71.32.10` |
-| VLAN Guest / Tamu | VLAN 99 | `192.168.22.0/24` | DNS diarahkan ke `10.71.32.10` |
+| Client LAN & Wi-Fi (Semua Role) | VLAN 50 Hotspot | `172.16.50.0/24` | 1 subnet tunggal tanpa 1:1 NAT; DNS ke `10.71.32.10` |
 | Port Darurat MikroTik | Off-Bridge (`ether10`) | `192.168.88.1/24` | Manajemen aman saat apply `.rsc` |
 
 ---
@@ -201,13 +200,13 @@ Skrip auto-setup telah membuat file [`mikrotik/rb3011-ros7-generated.rsc`](../mi
      - Klik **Test Koneksi AdGuard** (URL `http://adguard:80`) → harus hijau **Terhubung**.
      - Klik **Test Paket CoA** → balasan **Disconnect-NAK diterima** menandakan komunikasi UDP `3799` & secret dengan RB3011 sudah cocok.
 4. **Cek querylog AdGuard:**
-   - Dari client VLAN 20/99, akses sebuah website, lalu pastikan domain muncul di `http://10.71.32.10:8080` dengan **IP asli client** (bukan `10.71.32.1`) dan tersinkronisasi ke dashboard NetMonitor.
+   - Dari client Hotspot (`172.16.50.x`), akses sebuah website, lalu pastikan domain muncul di `http://10.71.32.10:8080` dengan **IP asli client** (bukan `10.71.32.1`) dan tersinkronisasi ke dashboard NetMonitor.
 5. **Uji autentikasi FreeRADIUS:**
    - Buat 1 user uji di menu **Manajemen User**, lalu uji dari terminal Ubuntu VM:
      ```bash
      docker exec -it netmonitor-freeradius radtest user.uji@company.local 'PasswordUser' 127.0.0.1 0 testing123
      ```
-   - Harus menampilkan `Received Access-Accept` beserta `Tunnel-Private-Group-Id` dan `Mikrotik-Rate-Limit`.
+   - Harus menampilkan `Received Access-Accept` beserta `Mikrotik-Address-List`, `Mikrotik-Rate-Limit`, dan `Acct-Interim-Interval`.
 
 ---
 

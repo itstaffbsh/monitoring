@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import type { DbClient } from '../db/index.js'
 import { toNumber } from '../types.js'
 import { generateDemoDnsBurst } from './adguard.js'
-import { lookupIpByMac, normalizeIp } from './mikrotik.js'
+import { lookupIpsByMacs, normalizeIp, normalizeMac } from './mikrotik.js'
 
 interface ActiveSessionJoin {
   acctuniqueid: string
@@ -31,64 +31,80 @@ export async function sampleBandwidth(db: DbClient): Promise<number> {
      WHERE a.acctstoptime IS NULL AND a.username IS NOT NULL`,
   )
 
+  if (active.length === 0) return 0
+
   const now = new Date()
   const nowIso = now.toISOString()
-  let sampled = 0
 
-  for (const s of active) {
-    const totalUp = toNumber(s.acctinputoctets, 0)
-    const totalDown = toNumber(s.acctoutputoctets, 0)
-
-    const prev = await db.queryOne<{
-      total_upload_bytes: number
-      total_download_bytes: number
-      sampled_at: string
-    }>(
-      `SELECT total_upload_bytes, total_download_bytes, sampled_at
+  // Batch fetch latest previous bandwidth sample for all active sessions
+  const prevRows = await db.query<{
+    acctuniqueid: string
+    total_upload_bytes: number
+    total_download_bytes: number
+    sampled_at: string
+  }>(
+    `SELECT s.acctuniqueid, s.total_upload_bytes, s.total_download_bytes, s.sampled_at
+     FROM nm_bandwidth_samples s
+     INNER JOIN (
+       SELECT acctuniqueid, MAX(sampled_at) AS max_ts
        FROM nm_bandwidth_samples
-       WHERE acctuniqueid = $1
-       ORDER BY sampled_at DESC
-       LIMIT 1`,
-      [s.acctuniqueid],
-    )
+       WHERE acctuniqueid IN (SELECT acctuniqueid FROM radacct WHERE acctstoptime IS NULL)
+       GROUP BY acctuniqueid
+     ) latest ON latest.acctuniqueid = s.acctuniqueid AND latest.max_ts = s.sampled_at`,
+  )
+  const prevMap = new Map(prevRows.map((p) => [p.acctuniqueid, p]))
 
-    let rxBps = 0
-    let txBps = 0
+  // Batch lookup MAC -> IP only for sessions lacking framedipaddress
+  const macsNeedingIp = active
+    .filter((s) => !normalizeIp(s.framedipaddress) && s.callingstationid)
+    .map((s) => s.callingstationid)
+  const dhcpIpMap = macsNeedingIp.length > 0
+    ? await lookupIpsByMacs(db, macsNeedingIp)
+    : new Map<string, string>()
 
-    if (prev) {
-      const elapsedSec = Math.max(1, (now.getTime() - new Date(prev.sampled_at).getTime()) / 1000)
-      const deltaUp = Math.max(0, totalUp - toNumber(prev.total_upload_bytes, 0))
-      const deltaDown = Math.max(0, totalDown - toNumber(prev.total_download_bytes, 0))
-      rxBps = Math.round((deltaUp * 8) / elapsedSec)
-      txBps = Math.round((deltaDown * 8) / elapsedSec)
+  await db.transaction(async (tx) => {
+    for (const s of active) {
+      const totalUp = toNumber(s.acctinputoctets, 0)
+      const totalDown = toNumber(s.acctoutputoctets, 0)
+      const prev = prevMap.get(s.acctuniqueid)
+
+      let rxBps = 0
+      let txBps = 0
+
+      if (prev) {
+        const elapsedSec = Math.max(1, (now.getTime() - new Date(prev.sampled_at).getTime()) / 1000)
+        const deltaUp = Math.max(0, totalUp - toNumber(prev.total_upload_bytes, 0))
+        const deltaDown = Math.max(0, totalDown - toNumber(prev.total_download_bytes, 0))
+        rxBps = Math.round((deltaUp * 8) / elapsedSec)
+        txBps = Math.round((deltaDown * 8) / elapsedSec)
+      }
+
+      await tx.execute(
+        `INSERT INTO nm_bandwidth_samples
+          (username, role_id, vlan_id, acctuniqueid, rx_bps, tx_bps, total_upload_bytes, total_download_bytes, sampled_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          s.username,
+          s.role_id ?? null,
+          s.vlan_id ?? null,
+          s.acctuniqueid,
+          rxBps,
+          txBps,
+          totalUp,
+          totalDown,
+          nowIso,
+        ],
+      )
+
+      const normMac = normalizeMac(s.callingstationid)
+      const effectiveIp = normalizeIp(s.framedipaddress) || (normMac ? (dhcpIpMap.get(normMac) ?? null) : null)
+      if (effectiveIp) {
+        await tx.execute(`UPDATE nm_users SET last_ip = $1 WHERE LOWER(email) = LOWER($2)`, [effectiveIp, s.username])
+      }
     }
+  })
 
-    await db.execute(
-      `INSERT INTO nm_bandwidth_samples
-        (username, role_id, vlan_id, acctuniqueid, rx_bps, tx_bps, total_upload_bytes, total_download_bytes, sampled_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [
-        s.username,
-        s.role_id ?? null,
-        s.vlan_id ?? null,
-        s.acctuniqueid,
-        rxBps,
-        txBps,
-        totalUp,
-        totalDown,
-        nowIso,
-      ],
-    )
-
-    const effectiveIp = normalizeIp(s.framedipaddress) || (await lookupIpByMac(db, s.callingstationid))
-    if (effectiveIp) {
-      await db.execute(`UPDATE nm_users SET last_ip = $1 WHERE LOWER(email) = LOWER($2)`, [effectiveIp, s.username])
-    }
-
-    sampled++
-  }
-
-  return sampled
+  return active.length
 }
 
 /**

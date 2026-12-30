@@ -36,28 +36,27 @@ export const roleRoutes = new Hono<{ Variables: AppVariables }>()
 
 roleRoutes.get('/', async (c) => {
   const db = getDb()
-  const roles = await db.query<RoleRow>('SELECT * FROM nm_roles ORDER BY vlan_id ASC, name ASC')
+  const [roles, userCounts, onlineCounts] = await Promise.all([
+    db.query<RoleRow>('SELECT * FROM nm_roles ORDER BY vlan_id ASC, name ASC'),
+    db.query<{ role_id: number; cnt: number }>('SELECT role_id, COUNT(*) AS cnt FROM nm_users GROUP BY role_id'),
+    db.query<{ role_id: number; cnt: number }>(
+      `SELECT u.role_id, COUNT(*) AS cnt
+       FROM radacct a
+       JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
+       WHERE a.acctstoptime IS NULL
+       GROUP BY u.role_id`,
+    ),
+  ])
 
-  const data = []
-  for (const r of roles) {
-    const [uCount, online] = await Promise.all([
-      db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM nm_users WHERE role_id = $1', [r.id]),
-      db.queryOne<{ cnt: number }>(
-        `SELECT COUNT(*) AS cnt
-         FROM radacct a
-         JOIN nm_users u ON LOWER(u.email) = LOWER(a.username)
-         WHERE u.role_id = $1 AND a.acctstoptime IS NULL`,
-        [r.id],
-      ),
-    ])
+  const userCountMap = new Map(userCounts.map((r) => [toNumber(r.role_id), toNumber(r.cnt)]))
+  const onlineCountMap = new Map(onlineCounts.map((r) => [toNumber(r.role_id), toNumber(r.cnt)]))
 
-    data.push({
-      ...r,
-      userCount: toNumber(uCount?.cnt, 0),
-      onlineCount: toNumber(online?.cnt, 0),
-      radiusAttributes: buildRoleRadiusAttributes(r),
-    })
-  }
+  const data = roles.map((r) => ({
+    ...r,
+    userCount: userCountMap.get(r.id) ?? 0,
+    onlineCount: onlineCountMap.get(r.id) ?? 0,
+    radiusAttributes: buildRoleRadiusAttributes(r),
+  }))
 
   return c.json({ roles: data })
 })

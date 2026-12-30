@@ -36,8 +36,8 @@
           <div class="text-xs">
             <p class="font-semibold text-amber-950">Sekaligus Suspend Akun (blokir login ulang)</p>
             <p class="mt-0.5 text-amber-800/90">
-              Wajib untuk <strong>LAN 802.1X</strong>. Tanpa suspend, Windows/PC akan otomatis login ulang dalam ~1 detik
-              memakai kredensial yang tersimpan sehingga internet langsung tersambung kembali.
+              Direkomendasikan agar user Hotspot tidak bisa langsung login ulang memakai email &amp; password yang sama
+              sampai diaktifkan kembali oleh tim IT.
             </p>
           </div>
         </label>

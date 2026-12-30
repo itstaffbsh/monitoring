@@ -54,8 +54,8 @@
     >
       <div>
         <strong>{{ overview.unmappedDnsQueries }} query DNS belum terpetakan ke user.</strong>
-        Umum terjadi pada <strong>LAN 802.1X</strong> sebelum sinkronisasi DHCP/ARP MikroTik aktif, atau pada mode Hotspot jika
-        redirect DNS belum di chain <code class="font-mono-num">pre-hotspot</code>.
+        Pastikan redirect DNS Hotspot di RB3011 memakai chain <code class="font-mono-num">pre-hotspot</code> (tanpa masquerade internal)
+        agar AdGuard Home melihat IP asli client (<code class="font-mono-num">172.16.50.x</code>).
       </div>
       <div class="flex shrink-0 gap-3">
         <NuxtLink to="/logs" class="font-semibold underline hover:text-amber-950">Lihat Log DNS</NuxtLink>

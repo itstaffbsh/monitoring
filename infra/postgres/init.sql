@@ -197,6 +197,7 @@ CREATE TABLE IF NOT EXISTS nm_bandwidth_samples (
 );
 CREATE INDEX IF NOT EXISTS nm_bw_sampled_idx ON nm_bandwidth_samples (sampled_at);
 CREATE INDEX IF NOT EXISTS nm_bw_user_sampled_idx ON nm_bandwidth_samples (username, sampled_at);
+CREATE INDEX IF NOT EXISTS nm_bw_acct_sampled_idx ON nm_bandwidth_samples (acctuniqueid, sampled_at);
 
 CREATE TABLE IF NOT EXISTS nm_dns_logs (
     id BIGSERIAL PRIMARY KEY,
@@ -215,6 +216,7 @@ CREATE TABLE IF NOT EXISTS nm_dns_logs (
     elapsed_ms REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS nm_dns_user_time_idx ON nm_dns_logs (user_id, queried_at);
+CREATE INDEX IF NOT EXISTS nm_dns_role_time_idx ON nm_dns_logs (role_id, queried_at);
 CREATE INDEX IF NOT EXISTS nm_dns_time_idx ON nm_dns_logs (queried_at);
 CREATE INDEX IF NOT EXISTS nm_dns_domain_idx ON nm_dns_logs (domain);
 

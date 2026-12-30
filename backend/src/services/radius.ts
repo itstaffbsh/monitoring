@@ -4,9 +4,10 @@ import { env } from '../config.js'
 import type { DbClient } from '../db/index.js'
 import type { RadAcctRow, RoleRow } from '../types.js'
 import {
+  forceDisconnectManyOnMikrotikApi,
   forceDisconnectOnMikrotikApi,
-  lookupIpByMac,
-  lookupMacByIp,
+  lookupIpsByMacs,
+  lookupMacsByIps,
   normalizeIp,
   normalizeMac,
 } from './mikrotik.js'
@@ -20,12 +21,9 @@ export interface RadiusAttribute {
 
 export function buildRoleRadiusAttributes(role: Pick<
   RoleRow,
-  'vlan_id' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'mikrotik_ip_pool' | 'session_timeout'
+  'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'mikrotik_ip_pool' | 'session_timeout'
 >): RadiusAttribute[] {
   const attrs: RadiusAttribute[] = [
-    { attribute: 'Tunnel-Type', op: ':=', value: 'VLAN' },
-    { attribute: 'Tunnel-Medium-Type', op: ':=', value: 'IEEE-802' },
-    { attribute: 'Tunnel-Private-Group-Id', op: ':=', value: String(role.vlan_id) },
     { attribute: 'Acct-Interim-Interval', op: ':=', value: String(Math.max(30, role.interim_interval || 60)) },
   ]
 
@@ -40,6 +38,7 @@ export function buildRoleRadiusAttributes(role: Pick<
     attrs.push({ attribute: 'Mikrotik-Address-List', op: ':=', value: addrList })
   }
 
+  // Opsional: hanya kirim Framed-Pool jika admin memang mengisinya (mode single-subnet mengosongkan ini)
   const ipPool = (role.mikrotik_ip_pool || '').trim()
   if (ipPool) {
     attrs.push({ attribute: 'Framed-Pool', op: ':=', value: ipPool })
@@ -56,7 +55,7 @@ export async function syncRoleToRadius(
   tx: DbClient,
   role: Pick<
     RoleRow,
-    'slug' | 'vlan_id' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'mikrotik_ip_pool' | 'session_timeout'
+    'slug' | 'interim_interval' | 'rate_limit_up' | 'rate_limit_down' | 'mikrotik_address_list' | 'mikrotik_ip_pool' | 'session_timeout'
   >,
   previousSlug?: string,
 ): Promise<RadiusAttribute[]> {
@@ -447,22 +446,29 @@ export async function disconnectUserSessions(
 
   const userLastIp = normalizeIp(userRow?.last_ip)
   const userStaticIp = normalizeIp(userRow?.static_ip)
+  const seedIps: string[] = []
   if (userLastIp) {
     ipSet.add(userLastIp)
-    const mac = await lookupMacByIp(db, userLastIp)
-    if (mac) macSet.add(mac)
+    seedIps.push(userLastIp)
   }
   if (userStaticIp) {
     ipSet.add(userStaticIp)
-    const mac = await lookupMacByIp(db, userStaticIp)
-    if (mac) macSet.add(mac)
+    seedIps.push(userStaticIp)
   }
-  for (const mac of Array.from(macSet)) {
-    const ip = await lookupIpByMac(db, mac)
-    if (ip) ipSet.add(ip)
+  if (seedIps.length > 0) {
+    const macMap = await lookupMacsByIps(db, seedIps)
+    for (const mac of macMap.values()) {
+      macSet.add(mac)
+    }
+  }
+  if (macSet.size > 0) {
+    const ipMap = await lookupIpsByMacs(db, Array.from(macSet))
+    for (const ip of ipMap.values()) {
+      ipSet.add(ip)
+    }
   }
 
-  // Jalankan CoA per sesi aktif terlebih dahulu
+  // Jalankan CoA per sesi aktif terlebih dahulu (retry hanya saat Disconnect-NAK / code 42, bukan timeout)
   const sessionResults: Array<{ session: RadAcctRow; ack: boolean; errorCause?: number }> = []
   for (const s of sessions) {
     let ack = false
@@ -504,7 +510,7 @@ export async function disconnectUserSessions(
         messages.push(`Retry CoA (tanpa Calling-Station-Id): ${res.message}`)
       }
 
-      if (!res.ack && framedIp) {
+      if (res.code === 42 && framedIp) {
         // Retry 2: minimal Hotspot CoA (User-Name + Framed-IP-Address saja, dengan Message-Authenticator)
         coaAttempted++
         res = await sendCoaDisconnect({
@@ -521,8 +527,8 @@ export async function disconnectUserSessions(
         messages.push(`Retry CoA (minimal Hotspot + Msg-Auth): ${res.message}`)
       }
 
-      if (!res.ack) {
-        // Retry 3: tanpa Message-Authenticator (beberapa versi RouterOS menolak attr 80 dengan NAK 406 / timeout)
+      if (res.code === 42) {
+        // Retry 3: tanpa Message-Authenticator (beberapa versi RouterOS menolak attr 80 dengan NAK 406)
         coaAttempted++
         res = await sendCoaDisconnect({
           nasIp: targetNasIp,
@@ -572,7 +578,7 @@ export async function disconnectUserSessions(
       warnings.push(`MikroTik REST API sebagian gagal: ${apiRes.error}`)
     } else if (apiDisconnectedCount === 0) {
       apiCleanZero = true
-      messages.push('REST API: tidak ada sesi aktif 802.1X/Hotspot tersisa di RB3011.')
+      messages.push('REST API: tidak ada sesi Hotspot aktif tersisa di RB3011.')
     }
   }
 
@@ -619,4 +625,185 @@ export async function disconnectUserSessions(
     messages,
     warnings,
   }
+}
+
+export async function disconnectMultipleUserSessions(
+  db: DbClient,
+  emails: string[],
+  reason = 'Bulk-Password-Reset',
+): Promise<{
+  sessionsClosed: number
+  coaAttempted: number
+  coaAck: number
+  apiDisconnected: number
+  flushedConnections: number
+}> {
+  const uniqueEmails = Array.from(
+    new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean)),
+  )
+  if (uniqueEmails.length === 0) {
+    return { sessionsClosed: 0, coaAttempted: 0, coaAck: 0, apiDisconnected: 0, flushedConnections: 0 }
+  }
+
+  const settings = await getRuntimeSettings(db)
+  const shouldSendCoa = settings.mikrotikCoaEnabled && !env.demoMode
+  const shouldCallApi = settings.mikrotikApiEnabled && !env.demoMode
+
+  // Batched lookup sesi aktif radacct & IP user
+  const sessions: RadAcctRow[] = []
+  const userRows: Array<{ email: string; last_ip: string | null; static_ip: string | null }> = []
+  const chunkSize = 100
+  for (let i = 0; i < uniqueEmails.length; i += chunkSize) {
+    const chunk = uniqueEmails.slice(i, i + chunkSize)
+    const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ')
+    const [sessChunk, userChunk] = await Promise.all([
+      db.query<RadAcctRow>(
+        `SELECT * FROM radacct WHERE LOWER(username) IN (${placeholders}) AND acctstoptime IS NULL`,
+        chunk,
+      ),
+      db.query<{ email: string; last_ip: string | null; static_ip: string | null }>(
+        `SELECT email, last_ip, static_ip FROM nm_users WHERE LOWER(email) IN (${placeholders})`,
+        chunk,
+      ),
+    ])
+    sessions.push(...sessChunk)
+    userRows.push(...userChunk)
+  }
+
+  const macSet = new Set<string>()
+  const ipSet = new Set<string>()
+  const seedIps: string[] = []
+  for (const s of sessions) {
+    const mac = normalizeMac(s.callingstationid)
+    if (mac) macSet.add(mac)
+    const framedIp = normalizeIp(s.framedipaddress)
+    if (framedIp) ipSet.add(framedIp)
+  }
+  for (const u of userRows) {
+    const lastIp = normalizeIp(u.last_ip)
+    const staticIp = normalizeIp(u.static_ip)
+    if (lastIp) {
+      ipSet.add(lastIp)
+      seedIps.push(lastIp)
+    }
+    if (staticIp) {
+      ipSet.add(staticIp)
+      seedIps.push(staticIp)
+    }
+  }
+  if (seedIps.length > 0) {
+    const macMap = await lookupMacsByIps(db, seedIps)
+    for (const mac of macMap.values()) macSet.add(mac)
+  }
+  if (macSet.size > 0) {
+    const ipMap = await lookupIpsByMacs(db, Array.from(macSet))
+    for (const ip of ipMap.values()) ipSet.add(ip)
+  }
+
+  // Kirim CoA per sesi aktif (retry hanya pada code 42 Disconnect-NAK)
+  let coaAttempted = 0
+  let coaAck = 0
+  const sessionResults: Array<{ radacctid: number; ack: boolean; errorCause?: number }> = []
+
+  for (const s of sessions) {
+    let ack = false
+    let errorCause: number | undefined
+    if (shouldSendCoa) {
+      const rawNasIp = normalizeIp(s.nasipaddress)
+      const targetNasIp =
+        rawNasIp && rawNasIp !== '127.0.0.1'
+          ? rawNasIp
+          : normalizeIp(settings.mikrotikNasIp) || settings.mikrotikNasIp
+      const framedIp = normalizeIp(s.framedipaddress)
+      const callingStationId = s.callingstationid && s.callingstationid !== '-' ? s.callingstationid : null
+
+      coaAttempted++
+      let res = await sendCoaDisconnect({
+        nasIp: targetNasIp,
+        secret: settings.mikrotikRadiusSecret,
+        port: settings.mikrotikCoaPort,
+        username: s.username || '',
+        acctSessionId: s.acctsessionid,
+        framedIp,
+        callingStationId,
+      })
+      if (res.code === 42 && framedIp) {
+        coaAttempted++
+        res = await sendCoaDisconnect({
+          nasIp: targetNasIp,
+          secret: settings.mikrotikRadiusSecret,
+          port: settings.mikrotikCoaPort,
+          username: s.username || '',
+          acctSessionId: null,
+          framedIp,
+          callingStationId: null,
+          includeNasIp: false,
+          includeMessageAuthenticator: true,
+        })
+      }
+      if (res.code === 42) {
+        coaAttempted++
+        res = await sendCoaDisconnect({
+          nasIp: targetNasIp,
+          secret: settings.mikrotikRadiusSecret,
+          port: settings.mikrotikCoaPort,
+          username: s.username || '',
+          acctSessionId: s.acctsessionid,
+          framedIp,
+          callingStationId: null,
+          includeNasIp: false,
+          includeMessageAuthenticator: false,
+        })
+      }
+      if (res.ack) {
+        ack = true
+        coaAck++
+      } else {
+        errorCause = res.errorCause
+      }
+    } else if (env.demoMode) {
+      ack = true
+    }
+    sessionResults.push({ radacctid: s.radacctid, ack, errorCause })
+  }
+
+  // Panggil MikroTik REST API cukup 1 kali untuk seluruh target massal
+  let apiDisconnected = 0
+  let flushedConnections = 0
+  let apiCleanZero = false
+  if (shouldCallApi) {
+    const apiRes = await forceDisconnectManyOnMikrotikApi(db, {
+      usernames: uniqueEmails,
+      macAddresses: Array.from(macSet),
+      ipAddresses: Array.from(ipSet),
+    })
+    apiDisconnected = apiRes.disconnectedHotspot
+    flushedConnections = apiRes.flushedConnections
+    if (!apiRes.error && apiDisconnected === 0) {
+      apiCleanZero = true
+    }
+  }
+
+  const idsToClose = sessionResults
+    .filter((r) => env.demoMode || r.ack || apiDisconnected > 0 || (apiCleanZero && r.errorCause === 503))
+    .map((r) => r.radacctid)
+
+  let sessionsClosed = 0
+  if (idsToClose.length > 0) {
+    const now = new Date().toISOString()
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < idsToClose.length; i += chunkSize) {
+        const chunk = idsToClose.slice(i, i + chunkSize)
+        const placeholders = chunk.map((_, idx) => `$${idx + 3}`).join(', ')
+        const res = await tx.execute(
+          `UPDATE radacct SET acctstoptime = $1, acctupdatetime = $1, acctterminatecause = $2
+           WHERE radacctid IN (${placeholders})`,
+          [now, reason, ...chunk],
+        )
+        sessionsClosed += res.rowCount
+      }
+    })
+  }
+
+  return { sessionsClosed, coaAttempted, coaAck, apiDisconnected, flushedConnections }
 }

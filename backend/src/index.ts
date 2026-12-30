@@ -86,8 +86,11 @@ async function main() {
   let syncTimer: NodeJS.Timeout | null = null
   const timers: NodeJS.Timeout[] = []
 
-  // Worker dinamis sinkronisasi MikroTik DHCP/ARP & AdGuard querylog (hanya mode produksi)
+  // Worker dinamis sinkronisasi MikroTik DHCP/ARP (throttled) & AdGuard querylog (hanya mode produksi)
   if (!env.demoMode) {
+    let lastLeaseSyncMs = 0
+    const LEASE_SYNC_INTERVAL_MS = 5 * 60_000
+
     const runSyncCycle = async () => {
       if (stopped) return
       let nextIntervalSec = env.adguardSyncIntervalSec
@@ -96,9 +99,25 @@ async function main() {
         nextIntervalSec = Math.max(10, settings.adguardSyncIntervalSec)
 
         if (settings.mikrotikApiEnabled) {
-          const leaseRes = await syncMikrotikLeases(db)
-          if (leaseRes.error) {
-            console.warn('[worker:mikrotik]', leaseRes.error)
+          const nowMs = Date.now()
+          const dueByInterval = nowMs - lastLeaseSyncMs >= LEASE_SYNC_INTERVAL_MS
+          let missingFramedIp = false
+          if (!dueByInterval) {
+            const missingRow = await db.queryOne<{ hit: number }>(
+              `SELECT 1 AS hit
+               FROM radacct
+               WHERE acctstoptime IS NULL
+                 AND (framedipaddress IS NULL OR framedipaddress = '' OR framedipaddress = '0.0.0.0')
+               LIMIT 1`,
+            )
+            missingFramedIp = Boolean(missingRow)
+          }
+          if (dueByInterval || missingFramedIp) {
+            const leaseRes = await syncMikrotikLeases(db)
+            lastLeaseSyncMs = nowMs
+            if (leaseRes.error) {
+              console.warn('[worker:mikrotik]', leaseRes.error)
+            }
           }
         }
 

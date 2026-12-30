@@ -96,10 +96,10 @@
     <div class="card p-6">
       <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-base font-bold text-slate-900">MikroTik RouterOS v7 REST API (Sync IP/MAC LAN 802.1X &amp; Force Disconnect)</h2>
+          <h2 class="text-base font-bold text-slate-900">MikroTik RouterOS v7 REST API (Diagnosa, Pembersihan IP/Firewall &amp; Force Disconnect)</h2>
           <p class="text-xs text-slate-500">
-            Menyinkronkan tabel DHCP/ARP agar log DNS AdGuard terpetakan ke user LAN 802.1X, serta memutus sesi 802.1X/Hotspot
-            dan connection tracking secara paksa di RB3011.
+            Mendeteksi serta menghapus IP gateway sekunder, IP Pool, rule firewall, dan config 802.1X yang tidak terpakai
+            di RB3011, sekaligus memutus sesi Hotspot &amp; connection tracking secara paksa.
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
@@ -110,9 +110,9 @@
             {{ syncingLeases ? 'Sinkron...' : 'Sync DHCP/ARP Sekarang' }}
           </button>
           <button class="btn-secondary text-xs" :disabled="diagnosingDot1x" @click="diagnoseDot1x">
-            {{ diagnosingDot1x ? 'Mendiagnosa...' : 'Diagnosa RB3011 (Hotspot / 802.1X)' }}
+            {{ diagnosingDot1x ? 'Mendiagnosa...' : 'Diagnosa & Audit RB3011' }}
           </button>
-          <button class="btn-secondary text-xs" :disabled="resyncingRoles" @click="resyncRadiusRoles">
+          <button class="btn-secondary text-xs" :disabled="resyncingRoles" @click="resyncRadiusRoles(false)">
             {{ resyncingRoles ? 'Menyinkron...' : 'Resync Role → RADIUS' }}
           </button>
         </div>
@@ -168,10 +168,20 @@
         {{ resyncRolesMsg }}
       </p>
 
-      <div v-if="dot1xDiag" class="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+      <p
+        v-if="cleanupMsg"
+        :class="[
+          'mt-2 rounded-lg border px-3 py-2 text-xs',
+          cleanupOk ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700',
+        ]"
+      >
+        {{ cleanupMsg }}
+      </p>
+
+      <div v-if="dot1xDiag" class="mt-3 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <p class="font-semibold text-slate-900">Hasil Diagnosa MikroTik RB3011</p>
+            <p class="font-semibold text-slate-900">Hasil Diagnosa &amp; Audit MikroTik RB3011</p>
             <span
               :class="[
                 'rounded-full px-2 py-0.5 text-[10px] font-semibold',
@@ -187,12 +197,67 @@
           >
             IP Pool RB3011: {{ dot1xDiag.summary.ipPools.map((p: any) => p.name).join(', ') }}
           </span>
-          <span
-            v-else-if="dot1xDiag.summary?.dhcpVlans?.length"
-            class="font-mono-num text-[11px] text-slate-600"
+        </div>
+
+        <div v-if="dot1xDiag.summary?.stats" class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+            <p class="text-[10px] font-semibold uppercase text-slate-400">IP Address</p>
+            <p class="font-mono-num text-sm font-bold text-slate-800">{{ dot1xDiag.summary.stats.ipAddresses }}</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+            <p class="text-[10px] font-semibold uppercase text-slate-400">IP Pool</p>
+            <p class="font-mono-num text-sm font-bold text-slate-800">{{ dot1xDiag.summary.stats.ipPools }}</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+            <p class="text-[10px] font-semibold uppercase text-slate-400">Firewall Filter</p>
+            <p class="font-mono-num text-sm font-bold text-slate-800">{{ dot1xDiag.summary.stats.firewallFilters }}</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+            <p class="text-[10px] font-semibold uppercase text-slate-400">Firewall NAT</p>
+            <p class="font-mono-num text-sm font-bold text-slate-800">{{ dot1xDiag.summary.stats.firewallNats }}</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+            <p class="text-[10px] font-semibold uppercase text-slate-400">Addr-List Statis</p>
+            <p class="font-mono-num text-sm font-bold text-slate-800">{{ dot1xDiag.summary.stats.staticAddressLists }}</p>
+          </div>
+          <div
+            :class="[
+              'rounded-lg border px-2.5 py-2',
+              dot1xDiag.summary.stats.unusedCount > 0 ? 'border-amber-300 bg-amber-50' : 'border-emerald-200 bg-emerald-50',
+            ]"
           >
-            DHCP VLAN aktif: {{ dot1xDiag.summary.dhcpVlans.map((d: any) => `${d.vlanId} (${d.interface})`).join(', ') }}
-          </span>
+            <p class="text-[10px] font-semibold uppercase text-slate-500">Tak Terpakai</p>
+            <p
+              :class="[
+                'font-mono-num text-sm font-bold',
+                dot1xDiag.summary.stats.unusedCount > 0 ? 'text-amber-800' : 'text-emerald-700',
+              ]"
+            >
+              {{ dot1xDiag.summary.stats.unusedCount }}
+            </p>
+          </div>
+        </div>
+
+        <div
+          v-if="dot1xDiag.summary?.legacyRolePools?.length"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-900"
+        >
+          <div>
+            <p class="font-semibold">
+              {{ dot1xDiag.summary.legacyRolePools.length }} Role masih menyimpan Framed-Pool lama:
+              <span class="font-mono-num">{{ dot1xDiag.summary.legacyRolePools.map((r: any) => `${r.slug}→${r.ipPool}`).join(', ') }}</span>
+            </p>
+            <p class="mt-0.5 text-[11px] opacity-90">
+              Hapus Framed-Pool lama agar Hotspot memakai 1 subnet tunggal (172.16.50.0/24) tanpa 1:1 NAT, dan pool/IP sekunder lama bisa dihapus dari RB3011.
+            </p>
+          </div>
+          <button
+            class="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+            :disabled="resyncingRoles"
+            @click="resyncRadiusRoles(true)"
+          >
+            Hapus Framed-Pool Lama &amp; Resync Role → RADIUS
+          </button>
         </div>
 
         <div class="space-y-2">
@@ -217,6 +282,49 @@
           </div>
         </div>
 
+        <div v-if="dot1xDiag.cleanupCandidates?.length" class="space-y-2 rounded-lg border border-amber-200 bg-white p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p class="font-semibold text-slate-900">
+                Item Tidak Terpakai / Redundan di RB3011 ({{ dot1xDiag.cleanupCandidates.length }})
+              </p>
+              <p class="text-[11px] text-slate-500">
+                IP utama, VLAN 10 Infra, ether10, WAN, dan rule keamanan aktif dilindungi secara otomatis.
+              </p>
+            </div>
+            <button
+              class="btn-danger text-xs"
+              :disabled="cleaningMikrotik"
+              @click="cleanupUnusedMikrotik"
+            >
+              {{ cleaningMikrotik ? 'Membersihkan...' : 'Bersihkan Semua Item Tak Terpakai di RB3011' }}
+            </button>
+          </div>
+
+          <div class="max-h-80 space-y-2 overflow-y-auto pr-1">
+            <div
+              v-for="cand in dot1xDiag.cleanupCandidates"
+              :key="`${cand.path}-${cand.id}`"
+              class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded bg-slate-800 px-1.5 py-0.5 font-mono-num text-[10px] font-semibold uppercase text-white">
+                  {{ cand.category }}
+                </span>
+                <span class="font-mono-num font-semibold text-slate-900">{{ cand.label }}</span>
+              </div>
+              <p class="mt-0.5 text-[11px] text-slate-600">{{ cand.reason }}</p>
+              <pre class="mt-1 overflow-x-auto rounded bg-slate-900 px-2 py-1 font-mono-num text-[10px] text-slate-100">{{ cand.command }}</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] text-indigo-900">
+          <strong>Catatan UFW Ubuntu saat migrasi dari 3 pool lama ke single-subnet:</strong>
+          pastikan subnet Hotspot <code class="font-mono-num">172.16.50.0/24</code> diizinkan pada port
+          <code class="font-mono-num">53</code> (DNS) dan <code class="font-mono-num">3000,4000,8080/tcp</code> (akses dashboard Role MGMT).
+        </div>
+
         <div v-if="dot1xDiag.summary?.hotspotActive?.length" class="border-t border-slate-200 pt-2">
           <p class="mb-1 font-semibold text-slate-800">Sesi Hotspot Aktif di RB3011:</p>
           <div class="flex flex-wrap gap-1.5">
@@ -229,19 +337,6 @@
             </span>
           </div>
         </div>
-
-        <div v-if="dot1xDiag.summary?.dot1xActive?.length" class="border-t border-slate-200 pt-2">
-          <p class="mb-1 font-semibold text-slate-800">Sesi 802.1X Aktif di RB3011:</p>
-          <div class="flex flex-wrap gap-1.5">
-            <span
-              v-for="(a, idx) in dot1xDiag.summary.dot1xActive"
-              :key="`d1x-${idx}`"
-              class="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700"
-            >
-              {{ a.interface }} • {{ a.username }} • VLAN {{ a.vlanId || '-' }} • {{ a.status }}
-            </span>
-          </div>
-        </div>
       </div>
 
       <p v-if="dot1xDiagError" class="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
@@ -250,17 +345,11 @@
 
       <details class="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
         <summary class="cursor-pointer font-semibold text-slate-900">
-          Lihat snippet RouterOS v7 (User REST API &amp; alternatif webhook DHCP lease-script)
+          Lihat snippet RouterOS v7 (User khusus REST API)
         </summary>
-        <div class="mt-3 space-y-3">
-          <div>
-            <p class="mb-1 font-semibold">1. User khusus REST API (ganti password &amp; IP server):</p>
-            <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono-num text-[11px] text-slate-100">{{ routerRestSnippet }}</pre>
-          </div>
-          <div>
-            <p class="mb-1 font-semibold">2. Alternatif tanpa password API — DHCP lease-script webhook (ganti IP server &amp; RADIUS secret):</p>
-            <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono-num text-[11px] text-slate-100">{{ dhcpScriptSnippet }}</pre>
-          </div>
+        <div class="mt-3">
+          <p class="mb-1 font-semibold">User khusus REST API (ganti password &amp; IP server):</p>
+          <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono-num text-[11px] text-slate-100">{{ routerRestSnippet }}</pre>
         </div>
       </details>
 
@@ -339,19 +428,13 @@ const dot1xDiagError = ref('')
 const resyncingRoles = ref(false)
 const resyncRolesMsg = ref('')
 const resyncRolesOk = ref(false)
+const cleaningMikrotik = ref(false)
+const cleanupMsg = ref('')
+const cleanupOk = ref(false)
 const tickLoading = ref(false)
 
 const routerRestSnippet = `/user/group add name=netmonitor-rest policy=read,write,api,rest-api
-/user add name=netmonitor group=netmonitor-rest password=GantiPasswordKuat address=10.61.32.10/32`
-
-const dhcpScriptSnippet = `/system/script add name=netmonitor-dhcp-sync source={
-  :if ($leaseBound = 1) do={
-    :do {
-      /tool/fetch url=("http://10.61.32.10:4000/api/integrations/mikrotik/dhcp-lease?secret=GantiRadiusSecret&ip=" . $leaseActIP . "&mac=" . $leaseActMAC . "&host=" . $"lease-hostname" . "&bound=1") keep-result=no
-    } on-error={}
-  }
-}
-/ip/dhcp-server set [find] lease-script=netmonitor-dhcp-sync`
+/user add name=netmonitor group=netmonitor-rest password=GantiPasswordKuat address=10.71.32.10/32`
 
 const pwdForm = reactive({ currentPassword: '', newPassword: '' })
 const pwdMsg = ref('')
@@ -456,18 +539,55 @@ async function diagnoseDot1x() {
   }
 }
 
-async function resyncRadiusRoles() {
+async function resyncRadiusRoles(clearLegacyPools = false) {
+  if (clearLegacyPools && !confirm('Hapus Framed-Pool lama dari seluruh Role di DB & radgroupreply lalu resync ke mode single-subnet 172.16.50.0/24?')) {
+    return
+  }
   resyncingRoles.value = true
   resyncRolesMsg.value = ''
   try {
-    const res = await request('/api/settings/resync-radius-roles', { method: 'POST' })
+    const res = await request('/api/settings/resync-radius-roles', {
+      method: 'POST',
+      body: { clearLegacyPools },
+    })
     resyncRolesOk.value = true
     resyncRolesMsg.value = res.message
+    if (dot1xDiag.value) {
+      await diagnoseDot1x()
+    }
   } catch (err: any) {
     resyncRolesOk.value = false
     resyncRolesMsg.value = err.message
   } finally {
     resyncingRoles.value = false
+  }
+}
+
+async function cleanupUnusedMikrotik() {
+  const count = dot1xDiag.value?.cleanupCandidates?.length || 0
+  if (count === 0) return
+  if (!confirm(`Hapus ${count} item IP / Pool / Firewall / Config yang tidak terpakai dari RB3011? (Pastikan backup konfigurasi router sudah dibuat)`)) {
+    return
+  }
+  cleaningMikrotik.value = true
+  cleanupMsg.value = ''
+  try {
+    const res = await request('/api/settings/cleanup-mikrotik', {
+      method: 'POST',
+      body: {
+        items: dot1xDiag.value.cleanupCandidates.map((c: any) => ({ path: c.path, id: c.id })),
+      },
+    })
+    cleanupOk.value = !res.errors?.length
+    cleanupMsg.value = res.message
+    if (res.diagnosis) {
+      dot1xDiag.value = res.diagnosis
+    }
+  } catch (err: any) {
+    cleanupOk.value = false
+    cleanupMsg.value = err.message
+  } finally {
+    cleaningMikrotik.value = false
   }
 }
 

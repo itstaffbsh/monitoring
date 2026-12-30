@@ -79,7 +79,7 @@
     >
       <span>
         <strong>{{ summary.unmappedQueries }} query DNS belum terpetakan ke user.</strong>
-        Aktifkan sinkronisasi DHCP/ARP MikroTik (untuk LAN 802.1X) atau gunakan chain <code class="font-mono-num">pre-hotspot</code> di RB3011.
+        Pastikan redirect DNS Hotspot di RB3011 memakai chain <code class="font-mono-num">pre-hotspot</code> tanpa masquerade internal.
       </span>
       <NuxtLink to="/settings" class="font-semibold underline hover:text-amber-950">Buka Pengaturan</NuxtLink>
     </div>

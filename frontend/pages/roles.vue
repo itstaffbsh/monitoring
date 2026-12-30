@@ -15,16 +15,13 @@
 
     <div class="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
       <p>
-        <strong>Mode Hotspot Terpadu (Opsi 3 — <code class="font-mono-num">vlan50-access</code>):</strong>
-        Pada topologi 2 VLAN (<code class="font-mono-num">vlan10-mgmt</code> ID <code class="font-mono-num">10</code> &amp;
-        <code class="font-mono-num">vlan50-access</code> ID <code class="font-mono-num">50</code>),
-        <strong>VLAN ID (<code class="font-mono-num">10</code>, <code class="font-mono-num">20</code>, <code class="font-mono-num">99</code>) tidak perlu diubah ke <code class="font-mono-num">50</code>.</strong>
-        Yang wajib cocok dengan MikroTik RB3011 adalah <strong>MikroTik IP Pool (<code class="font-mono-num">Framed-Pool</code>)</strong>
-        (<code class="font-mono-num">pool-vlan10</code>, <code class="font-mono-num">pool-vlan20</code>, <code class="font-mono-num">pool-vlan99</code>)
-        dan <strong>MikroTik Address-List</strong> (<code class="font-mono-num">vlan-mgmt</code>, <code class="font-mono-num">vlan-bod</code>, <code class="font-mono-num">vlan-guest</code>).
+        <strong>Mode Hotspot Terpadu Single-Subnet (<code class="font-mono-num">vlan50-access</code> — <code class="font-mono-num">172.16.50.0/24</code>):</strong>
+        Semua client LAN &amp; Wi-Fi memakai 1 subnet tanpa 1:1 NAT (<code class="font-mono-num">Framed-Pool</code> dikosongkan).
+        Hak akses diatur melalui <strong>MikroTik Address-List</strong> (<code class="font-mono-num">vlan-mgmt</code> mendapat akses ke VLAN 10 Infra;
+        role lain otomatis terisolasi ke Internet saja), <strong>Mikrotik-Rate-Limit</strong>, dan <strong>Session-Timeout</strong>.
       </p>
       <p class="mt-1 text-[11px] text-indigo-800/90">
-        Catatan: jika memakai mode 802.1X murni (<code class="font-mono-num">dot1x</code>) tanpa Hotspot, barulah VLAN ID setiap Role wajib cocok dengan VLAN + DHCP Server aktif di RB3011.
+        Menambah Role baru di halaman ini <strong>tidak memerlukan perubahan IP, Pool, atau Firewall di MikroTik RB3011</strong>.
       </p>
     </div>
 
@@ -125,20 +122,20 @@
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label class="label-text">Subnet CIDR</label>
-                <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="10.50.40.0/24" />
+                <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="172.16.50.0/24" />
               </div>
               <div>
                 <label class="label-text">MikroTik Address-List</label>
-                <input v-model="form.mikrotik_address_list" type="text" class="input-field font-mono-num" placeholder="vlan-eng" />
+                <input v-model="form.mikrotik_address_list" type="text" class="input-field font-mono-num" placeholder="vlan-staff" />
               </div>
               <div>
-                <label class="label-text">MikroTik IP Pool (Framed-Pool)</label>
-                <input v-model="form.mikrotik_ip_pool" type="text" class="input-field font-mono-num" placeholder="pool-vlan40" />
+                <label class="label-text">MikroTik IP Pool (Opsional)</label>
+                <input v-model="form.mikrotik_ip_pool" type="text" class="input-field font-mono-num" placeholder="Kosongkan (tanpa 1:1 NAT)" />
               </div>
             </div>
             <p class="mt-1.5 text-[11px] text-slate-500">
-              Pada mode Hotspot terpadu, MikroTik memakai <code class="font-mono-num">Framed-Pool</code> +
-              <code class="font-mono-num">Mikrotik-Address-List</code> agar user otomatis ditempatkan ke subnet &amp; kebijakan firewall sesuai Role tanpa memilih VLAN sendiri.
+              Biarkan <strong>IP Pool</strong> kosong agar client tetap memakai subnet tunggal <code class="font-mono-num">172.16.50.0/24</code>
+              tanpa 1:1 NAT. Kebijakan firewall diterapkan lewat <code class="font-mono-num">Mikrotik-Address-List</code>.
             </p>
           </div>
 
@@ -219,11 +216,11 @@ function openCreate() {
     slug: '',
     vlan_id: 40,
     vlan_name: '',
-    subnet_cidr: '10.50.40.0/24',
+    subnet_cidr: '172.16.50.0/24',
     rate_limit_up: '20M',
     rate_limit_down: '50M',
     mikrotik_address_list: 'vlan-new',
-    mikrotik_ip_pool: 'pool-vlan40',
+    mikrotik_ip_pool: '',
     interim_interval: 60,
     session_timeout: 0,
     color: '#8b5cf6',

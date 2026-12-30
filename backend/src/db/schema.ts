@@ -189,6 +189,7 @@ export async function initSchema(db: DbClient): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS nm_bw_sampled_idx ON nm_bandwidth_samples (sampled_at)`,
     `CREATE INDEX IF NOT EXISTS nm_bw_user_sampled_idx ON nm_bandwidth_samples (username, sampled_at)`,
+    `CREATE INDEX IF NOT EXISTS nm_bw_acct_sampled_idx ON nm_bandwidth_samples (acctuniqueid, sampled_at)`,
 
     `CREATE TABLE IF NOT EXISTS nm_dns_logs (
       id ${bigPk},
@@ -207,6 +208,7 @@ export async function initSchema(db: DbClient): Promise<void> {
       elapsed_ms REAL NOT NULL DEFAULT 0
     )`,
     `CREATE INDEX IF NOT EXISTS nm_dns_user_time_idx ON nm_dns_logs (user_id, queried_at)`,
+    `CREATE INDEX IF NOT EXISTS nm_dns_role_time_idx ON nm_dns_logs (role_id, queried_at)`,
     `CREATE INDEX IF NOT EXISTS nm_dns_time_idx ON nm_dns_logs (queried_at)`,
     `CREATE INDEX IF NOT EXISTS nm_dns_domain_idx ON nm_dns_logs (domain)`,
 
@@ -252,33 +254,6 @@ export async function initSchema(db: DbClient): Promise<void> {
       await db.execRaw(`ALTER TABLE nm_roles ADD COLUMN IF NOT EXISTS mikrotik_ip_pool TEXT NOT NULL DEFAULT ''`)
     } else {
       await db.execRaw(`ALTER TABLE nm_roles ADD COLUMN mikrotik_ip_pool TEXT NOT NULL DEFAULT ''`)
-    }
-
-    const defaultPools: Array<{ slug: string; pool: string }> = [
-      { slug: 'mgmt', pool: 'pool-vlan10' },
-      { slug: 'bod', pool: 'pool-vlan20' },
-      { slug: 'guest', pool: 'pool-vlan99' },
-    ]
-
-    for (const item of defaultPools) {
-      const existingRole = await db.queryOne<{ id: number }>(
-        `SELECT id FROM nm_roles WHERE slug = $1 AND mikrotik_ip_pool = ''`,
-        [item.slug],
-      )
-      if (!existingRole) continue
-
-      await db.execute(
-        `UPDATE nm_roles SET mikrotik_ip_pool = $1 WHERE id = $2 AND mikrotik_ip_pool = ''`,
-        [item.pool, existingRole.id],
-      )
-      await db.execute(
-        `DELETE FROM radgroupreply WHERE groupname = $1 AND attribute = 'Framed-Pool'`,
-        [item.slug],
-      )
-      await db.execute(
-        `INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES ($1, 'Framed-Pool', ':=', $2)`,
-        [item.slug, item.pool],
-      )
     }
   }
 }
