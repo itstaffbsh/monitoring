@@ -1853,6 +1853,27 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
           fix: `/ip/hotspot/profile set [find name="${hs.profile}"] use-radius=yes radius-accounting=yes radius-interim-update=received login-by=http-pap,http-chap`,
         })
       }
+
+      const expectedGw = normalizeIp(prof?.['hotspot-address'])
+      const activeIfAddrs = ipAddressesRaw.filter(
+        (a) =>
+          String(a.interface || '').trim() === hs.interface &&
+          !isRouterOsTrue(a.disabled) &&
+          !isRouterOsTrue(a.invalid) &&
+          Boolean(normalizeIp(a.address)),
+      )
+      const hasExpectedGw = expectedGw
+        ? activeIfAddrs.some((a) => normalizeIp(a.address) === expectedGw)
+        : activeIfAddrs.length > 0
+      if (!hasExpectedGw) {
+        const gwFallback = expectedGw || '172.16.50.1'
+        issues.push({
+          severity: 'error',
+          title: `Interface Hotspot "${hs.interface}" tidak memiliki IP Gateway (${expectedGw || 'kosong'})`,
+          detail: 'Tanpa IP gateway aktif pada interface Hotspot, DHCP client dan halaman login captive portal tidak bisa terhubung.',
+          fix: `/ip/address add address=${gwFallback}/24 interface=${hs.interface} comment="GW VLAN 50 Gerbang Hotspot"`,
+        })
+      }
     }
 
     const defaultUserProf = hotspotUserProfilesRaw.find((u) => String(u.name || '') === 'default')
