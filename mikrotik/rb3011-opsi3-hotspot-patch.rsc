@@ -4,11 +4,10 @@
 # Untuk RB3011UiAS-RM (RouterOS v7) yang SUDAH berjalan dan ingin dirapikan:
 #   - Seluruh eksekusi dibungkus satu blok `{ ... }` agar variabel :local tetap
 #     aktif baik saat di-/import maupun di-paste di Terminal WinBox.
-#   - Otomatis memulihkan IP gateway utama vlan50-access jika sempat terhapus.
+#   - Otomatis memulihkan IP gateway utama vlan50-access serta 3 pool/gateway
+#     per Role (pool-vlan10, pool-vlan20, pool-vlan99) jika sempat terhapus.
 #   - Menghapus 802.1X (dot1x), DHCP lease-script lama, dan logging debug.
-#   - Menghapus IP gateway sekunder pada vlan50-access (10.71.33.1, 10.50.22.1,
-#     192.168.22.1, dll.) dan IP/DHCP/VLAN legacy (vlan500-bod, vlan200-guest).
-#   - Menghapus IP Pool tak terpakai (pool-vlan10/20/99/500/200).
+#   - Menghapus IP/DHCP/VLAN/Pool legacy 802.1X (vlan500-bod, vlan200-guest).
 #   - Merampingkan Interface List, Address-List statis, NAT & Firewall Filter
 #     ke 3 rule NAT + 17 rule Filter yang aman dari lockout.
 #
@@ -85,44 +84,81 @@
   }
 
   # ----------------------------------------------------------------------------
-  # 3. Optimasi port bridge & VLAN 50 pada bridge-lan
+  # 3. Optimasi non-destruktif port bridge VLAN 50 (JANGAN timpa pemetaan port/AP!)
   # ----------------------------------------------------------------------------
-  :if ([:len [/interface/bridge/port find bridge=bridge-lan interface="ether3"]] > 0) do={
-    /interface/bridge/port set [/interface/bridge/port find bridge=bridge-lan interface="ether3"] pvid=10 edge=yes frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes
-  }
-  :foreach p in={"ether4";"ether5";"ether6";"ether7";"ether8";"ether9"} do={
-    :if ([:len [/interface/bridge/port find bridge=bridge-lan interface=$p]] > 0) do={
-      /interface/bridge/port set [/interface/bridge/port find bridge=bridge-lan interface=$p] pvid=50 horizon=1 edge=yes frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes
-    }
+  # Pertahankan pvid, frame-types, tagged, dan untagged sesuai topologi fisik router Anda.
+  # Hanya aktifkan edge=yes pada port bridge yang sudah berada di pvid=50.
+  :foreach bp in=[/interface/bridge/port find pvid=50] do={
+    /interface/bridge/port set $bp edge=yes
   }
 
   :if ([:len [/interface/bridge find name="bridge-lan"]] > 0) do={
-    :if ([:len [/interface/bridge/vlan find bridge=bridge-lan vlan-ids=50]] > 0) do={
-      /interface/bridge/vlan set [/interface/bridge/vlan find bridge=bridge-lan vlan-ids=50] tagged=bridge-lan,ether2 untagged=ether4,ether5,ether6,ether7,ether8,ether9
-    } else={
-      /interface/bridge/vlan add bridge=bridge-lan vlan-ids=50 tagged=bridge-lan,ether2 untagged=ether4,ether5,ether6,ether7,ether8,ether9 comment="VLAN 50 Gerbang Hotspot"
+    :if ([:len [/interface/bridge/vlan find bridge=bridge-lan vlan-ids=50]] = 0) do={
+      :put "PERINGATAN: vlan-ids=50 belum ada di /interface/bridge/vlan pada bridge-lan — tambahkan sesuai port AP/LAN fisik Anda."
     }
   }
 
   # ----------------------------------------------------------------------------
-  # 4. Auto-restore IP utama Hotspot SEBELUM menghapus IP sekunder / legacy
+  # 4. Pastikan IP utama Hotspot, 3 Pool Role & Gateway Sekundernya tersedia
   # ----------------------------------------------------------------------------
   :if ([:len [/interface find name=$hsIface]] > 0) do={
     :if ([:len [/ip/address find interface=$hsIface address=$primaryAddr]] = 0) do={
       /ip/address add address=$primaryAddr interface=$hsIface comment="GW VLAN 50 Gerbang Hotspot"
       :put ("Memulihkan IP utama Hotspot: " . $primaryAddr . " pada " . $hsIface)
     }
+  }
 
-    # Hapus IP sekunder pada interface Hotspot HANYA jika IP utama sudah terjamin ada
-    :if ([:typeof $hsGw] = "str" && [:len $hsGw] >= 7 && [:len [/ip/address find interface=$hsIface address=$primaryAddr]] > 0) do={
-      :foreach a in=[/ip/address find interface=$hsIface dynamic=no] do={
-        :local addr [:tostr [/ip/address get $a address]]
-        :if ([:pick $addr 0 [:len $hsGwPrefix]] != $hsGwPrefix) do={
-          :put ("Menghapus IP sekunder " . $hsIface . ": " . $addr)
-          /ip/address remove $a
+  # Pastikan 3 IP Pool Role tersedia (JANGAN hapus pool-vlan10/20/99!)
+  :if ([:len [/ip/pool find name="pool-vlan10"]] = 0) do={
+    /ip/pool add name=pool-vlan10 ranges=10.71.33.10-10.71.33.240
+    :put "Membuat IP Pool: pool-vlan10 (10.71.33.10-10.71.33.240)"
+  }
+  :if ([:len [/ip/pool find name="pool-vlan20"]] = 0) do={
+    /ip/pool add name=pool-vlan20 ranges=10.50.22.10-10.50.22.240
+    :put "Membuat IP Pool: pool-vlan20 (10.50.22.10-10.50.22.240)"
+  }
+  :if ([:len [/ip/pool find name="pool-vlan99"]] = 0) do={
+    /ip/pool add name=pool-vlan99 ranges=192.168.22.10-192.168.22.240
+    :put "Membuat IP Pool: pool-vlan99 (192.168.22.10-192.168.22.240)"
+  }
+
+  # Pastikan IP gateway sekunder (.1/24) pada $hsIface ada untuk setiap pool Role
+  # (wajib agar paket balasan ke to-address 1:1 NAT tidak looping / Tx = 0 bps!)
+  :if ([:len [/interface find name=$hsIface]] > 0) do={
+    :foreach pname in={"pool-vlan10";"pool-vlan20";"pool-vlan99"} do={
+      :local pid [/ip/pool find name=$pname]
+      :if ([:len $pid] > 0) do={
+        :local rng [:tostr [/ip/pool get [:pick $pid 0] ranges]]
+        :local commaPos [:find $rng ","]
+        :local seg $rng
+        :if ([:typeof $commaPos] = "num") do={ :set seg [:pick $rng 0 $commaPos] }
+        :local dashPos [:find $seg "-"]
+        :local startIp $seg
+        :if ([:typeof $dashPos] = "num") do={ :set startIp [:pick $seg 0 $dashPos] }
+        :local d1 [:find $startIp "."]
+        :if ([:typeof $d1] = "num") do={
+          :local d2 [:find $startIp "." ($d1 + 1)]
+          :if ([:typeof $d2] = "num") do={
+            :local d3 [:find $startIp "." ($d2 + 1)]
+            :if ([:typeof $d3] = "num") do={
+              :local gw ([:pick $startIp 0 $d3] . ".1/24")
+              :if ([:len [/ip/address find interface=$hsIface address=$gw]] = 0) do={
+                /ip/address add address=$gw interface=$hsIface comment=("GW Pool " . $pname)
+                :put ("Menambahkan GW Pool " . $pname . ": " . $gw . " pada " . $hsIface)
+              }
+            }
+          }
         }
       }
     }
+  }
+
+  # Hapus IP address statis yang disabled / invalid
+  :foreach a in=[/ip/address find dynamic=no disabled=yes] do={
+    /ip/address remove $a
+  }
+  :foreach a in=[/ip/address find dynamic=no invalid=yes] do={
+    /ip/address remove $a
   }
 
   # Hapus DHCP server, network, IP & interface VLAN legacy (vlan500-bod, vlan200-guest)
@@ -147,13 +183,13 @@
     }
   }
 
-  # Hapus IP Pool yang tidak dipakai DHCP server maupun Hotspot
-  :foreach pname in={"pool-vlan10";"pool-vlan20";"pool-vlan99";"pool-vlan500";"pool-vlan200"} do={
+  # Hapus HANYA IP Pool legacy 802.1X yang tidak dipakai DHCP server maupun Hotspot
+  :foreach pname in={"pool-vlan500";"pool-vlan200"} do={
     :if ([:len [/ip/pool find name=$pname]] > 0) do={
       :local usedByDhcp [:len [/ip/dhcp-server find address-pool=$pname]]
       :local usedByHs [:len [/ip/hotspot find address-pool=$pname]]
       :if ($usedByDhcp = 0 && $usedByHs = 0) do={
-        :put ("Menghapus IP Pool tak terpakai: " . $pname)
+        :put ("Menghapus IP Pool legacy tak terpakai: " . $pname)
         /ip/pool remove [/ip/pool find name=$pname]
       }
     }
@@ -347,8 +383,10 @@
   }
 
   :put "=========================================================================="
-  :put ("SELESAI cleanup NetMonitor! serverIp=" . $serverIp . " hsIface=" . $hsIface . " gw=" . $primaryAddr)
-  :put "WAJIB: 1) Di Dashboard NetMonitor -> Pengaturan -> klik 'Hapus Framed-Pool Lama & Resync Role -> RADIUS'"
-  :put "       2) Di Server Ubuntu -> izinkan UFW dari 172.16.50.0/24 (port 53 dan 3000,4000,8080/tcp)"
+  :put ("SELESAI optimasi NetMonitor! serverIp=" . $serverIp . " hsIface=" . $hsIface . " gw=" . $primaryAddr)
+  :put "WAJIB: 1) Di Dashboard NetMonitor -> Pengaturan -> klik 'Resync Role -> RADIUS'"
+  :put "          (pastikan tiap Role berisi Framed-Pool: pool-vlan10 / pool-vlan20 / pool-vlan99)"
+  :put "       2) Di Server Ubuntu -> izinkan UFW port 53 dari 10.71.33.0/24, 10.50.22.0/24, 192.168.22.0/24"
+  :put "          dan port 3000,4000,8080/tcp dari 10.71.33.0/24 (sesuaikan jika subnet pool berbeda)"
   :put "=========================================================================="
 }

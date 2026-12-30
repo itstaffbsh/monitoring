@@ -238,28 +238,6 @@
           </div>
         </div>
 
-        <div
-          v-if="dot1xDiag.summary?.legacyRolePools?.length"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-900"
-        >
-          <div>
-            <p class="font-semibold">
-              {{ dot1xDiag.summary.legacyRolePools.length }} Role masih menyimpan Framed-Pool lama:
-              <span class="font-mono-num">{{ dot1xDiag.summary.legacyRolePools.map((r: any) => `${r.slug}→${r.ipPool}`).join(', ') }}</span>
-            </p>
-            <p class="mt-0.5 text-[11px] opacity-90">
-              Hapus Framed-Pool lama agar Hotspot memakai 1 subnet tunggal (172.16.50.0/24) tanpa 1:1 NAT, dan pool/IP sekunder lama bisa dihapus dari RB3011.
-            </p>
-          </div>
-          <button
-            class="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
-            :disabled="resyncingRoles"
-            @click="resyncRadiusRoles(true)"
-          >
-            Hapus Framed-Pool Lama &amp; Resync Role → RADIUS
-          </button>
-        </div>
-
         <div class="space-y-2">
           <div
             v-for="(item, idx) in dot1xDiag.issues"
@@ -320,9 +298,10 @@
         </div>
 
         <div class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] text-indigo-900">
-          <strong>Catatan UFW Ubuntu saat migrasi dari 3 pool lama ke single-subnet:</strong>
-          pastikan subnet Hotspot <code class="font-mono-num">172.16.50.0/24</code> diizinkan pada port
-          <code class="font-mono-num">53</code> (DNS) dan <code class="font-mono-num">3000,4000,8080/tcp</code> (akses dashboard Role MGMT).
+          <strong>Catatan UFW Ubuntu untuk segmen IP per Role (<code class="font-mono-num">Framed-Pool</code>):</strong>
+          pastikan port <code class="font-mono-num">53</code> (DNS AdGuard) mengizinkan subnet
+          <code class="font-mono-num">10.71.33.0/24</code>, <code class="font-mono-num">10.50.22.0/24</code>, dan <code class="font-mono-num">192.168.22.0/24</code>,
+          serta port <code class="font-mono-num">3000,4000,8080/tcp</code> mengizinkan <code class="font-mono-num">10.71.33.0/24</code> (Role MGMT).
         </div>
 
         <div v-if="dot1xDiag.summary?.hotspotActive?.length" class="border-t border-slate-200 pt-2">

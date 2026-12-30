@@ -1147,14 +1147,8 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     attrMap.set(row.attribute, vals)
   }
 
-  const legacyRolePools = roles
-    .filter((r) => (r.mikrotik_ip_pool || '').trim() !== '')
-    .map((r) => ({
-      id: r.id,
-      name: r.name,
-      slug: r.slug,
-      ipPool: r.mikrotik_ip_pool.trim(),
-    }))
+  // Framed-Pool per Role adalah desain aktif untuk memisahkan segmen IP tiap Role
+  const legacyRolePools: Array<{ id: number; name: string; slug: string; ipPool: string }> = []
 
   const emptySummary: MikrotikDot1xDiagnosticResult['summary'] = {
     bridges: [],
@@ -1415,10 +1409,12 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
     primaryHotspotGwsByIface.set(hs.interface, gwSet)
   }
 
-  // Legacy role pool first-IPs (so their secondary GW isn't deleted before legacy Framed-Pool is cleared)
+  // Protect secondary gateway IPs belonging to active Role Framed-Pools
   const protectedPoolStartIps = new Set<string>()
-  for (const lr of legacyRolePools) {
-    const firstIp = extractFirstIpFromPoolRange(ipPoolRangeMap.get(lr.ipPool))
+  for (const r of roles) {
+    const pName = (r.mikrotik_ip_pool || '').trim()
+    if (!pName) continue
+    const firstIp = extractFirstIpFromPoolRange(ipPoolRangeMap.get(pName))
     if (firstIp) protectedPoolStartIps.add(firstIp)
   }
   // Active DHCP pool start IPs per interface (protected)
@@ -1542,7 +1538,7 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
           category: 'ip-address',
           path: '/rest/ip/address',
           label: `${rawAddr} (${iface})${comment ? ` — ${comment}` : ''}`,
-          reason: `IP gateway sekunder Framed-Pool lama pada ${iface} tidak lagi dibutuhkan di mode single-subnet Hotspot.`,
+          reason: `IP gateway sekunder pada ${iface} tidak mencakup DHCP aktif maupun Framed-Pool Role mana pun.`,
           command: `/ip/address remove [find address="${rawAddr}" interface="${iface}"]`,
         })
       }
@@ -1840,7 +1836,7 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
         issues.push({
           severity: 'error',
           title: `Hotspot "${hs.name}" masih memakai address-pool="${hs.addressPool}"`,
-          detail: 'Setel address-pool=none agar tidak terjadi 1:1 NAT ganda dan client tetap memakai IP DHCP asli (172.16.50.x).',
+          detail: 'address-pool wajib disetel ke none agar RouterOS mengikuti atribut Framed-Pool dari FreeRADIUS (pool-vlan10 / pool-vlan20 / pool-vlan99) untuk 1:1 NAT to-address.',
           fix: `/ip/hotspot set [find name="${hs.name}"] address-pool=none`,
         })
       }
@@ -1881,7 +1877,7 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
       issues.push({
         severity: 'error',
         title: `Hotspot user profile "default" masih memakai address-pool="${defaultUserProf['address-pool']}"`,
-        detail: 'address-pool pada user profile default wajib none agar tidak terjadi alokasi IP ganda/1:1 NAT.',
+        detail: 'address-pool pada user profile default wajib none agar atribut Framed-Pool dari FreeRADIUS tidak tertimpa.',
         fix: '/ip/hotspot/user/profile set default address-pool=none',
       })
     }
@@ -1950,17 +1946,21 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
       }
     }
 
-    // Legacy Role Framed-Pool warning
-    if (legacyRolePools.length > 0) {
-      issues.push({
-        severity: 'warning',
-        title: `${legacyRolePools.length} Role masih mengisi Framed-Pool lama (${legacyRolePools.map((r) => r.ipPool).join(', ')})`,
-        detail: 'Pada mode single-subnet Hotspot (172.16.50.0/24), Framed-Pool tidak diperlukan lagi. Hapus agar MikroTik tidak membuat 1:1 NAT atau error saat IP pool lama dihapus.',
-        fix: 'Klik tombol "Hapus Framed-Pool Lama & Resync Role → RADIUS" di bawah.',
-      })
-    }
-
     // Role checks
+    const primaryHsIface = hotspotServers[0]?.interface || 'vlan50-access'
+    const enabledHotspotCidrs = ipAddressesRaw
+      .filter(
+        (a) =>
+          hotspotIfaceSet.has(String(a.interface || '').trim()) &&
+          !isRouterOsTrue(a.disabled) &&
+          !isRouterOsTrue(a.invalid) &&
+          Boolean(a.address),
+      )
+      .map((a) => String(a.address))
+    const hasActiveIpAddrs = ipAddressesRaw.some(
+      (a) => !isRouterOsTrue(a.disabled) && !isRouterOsTrue(a.invalid) && Boolean(a.address),
+    )
+
     for (const role of roles) {
       const attrMap = groupAttrMap.get(role.slug)
       const tType = attrMap?.get('Tunnel-Type') || []
@@ -2002,13 +2002,32 @@ export async function diagnoseMikrotikDot1x(db: DbClient): Promise<MikrotikDot1x
         hasFirewallAccept,
       })
 
-      if (ipPool && !ipPoolSet.has(ipPool)) {
+      if (!ipPool) {
+        issues.push({
+          severity: 'warning',
+          title: `Role "${role.name}" (${role.slug}) belum mengisi MikroTik IP Pool (Framed-Pool)`,
+          detail: 'Tanpa Framed-Pool, user dengan Role ini akan memakai segmen IP bersama Hotspot (172.16.50.x). Isi nama IP Pool (mis. pool-vlan10 / pool-vlan20 / pool-vlan99) jika ingin segmen IP terpisah.',
+          fix: `Edit Role "${role.name}" di menu Role & VLAN lalu isi MikroTik IP Pool.`,
+        })
+      } else if (!ipPoolSet.has(ipPool)) {
         issues.push({
           severity: 'error',
-          title: `IP Pool "${ipPool}" pada Role "${role.name}" tidak ada di RB3011`,
-          detail: 'Role masih mengirim Framed-Pool ke RB3011 tetapi pool tersebut sudah dihapus/tidak ada sehingga login user bisa gagal.',
-          fix: 'Klik "Hapus Framed-Pool Lama & Resync Role → RADIUS" agar Role memakai subnet tunggal 172.16.50.0/24.',
+          title: `IP Pool "${ipPool}" untuk Role "${role.name}" tidak ditemukan di RB3011`,
+          detail: 'Role mengirim Framed-Pool ke RB3011 tetapi pool tersebut belum ada sehingga login user gagal ("address pool not found").',
+          fix: `/ip/pool add name=${ipPool} ranges=<ISI_RANGE_SUBNET>`,
         })
+      } else if (hasActiveIpAddrs) {
+        const firstPoolIp = extractFirstIpFromPoolRange(ipPoolRangeMap.get(ipPool))
+        if (firstPoolIp && !enabledHotspotCidrs.some((cidr) => ipInCidr(firstPoolIp, cidr))) {
+          const octets = firstPoolIp.split('.')
+          const gwCandidate = `${octets[0]}.${octets[1]}.${octets[2]}.1/24`
+          issues.push({
+            severity: 'error',
+            title: `Subnet IP Pool "${ipPool}" belum memiliki IP Gateway pada interface Hotspot (${primaryHsIface})`,
+            detail: `Tanpa IP gateway sekunder pada ${primaryHsIface} yang mencakup subnet pool ${ipPool} (${firstPoolIp}), paket balasan internet & AdGuard ke to-address akan looping keluar WAN (Tx = 0 bps / tidak ada internet).`,
+            fix: `/ip/address add address=${gwCandidate} interface=${primaryHsIface} comment="GW Pool ${ipPool}"`,
+          })
+        }
       }
 
       if (!addrList) {

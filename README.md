@@ -3,11 +3,11 @@
 Aplikasi monitoring jaringan dan manajemen user ringan berbasis **Nuxt 3** (frontend) + **Hono TypeScript** (backend) yang terintegrasi dengan **FreeRADIUS**, **AdGuard Home API**, dan **MikroTik RB3011UiAS-RM (RouterOS v7)**.
 
 ## Fitur Utama
-- **Manajemen User & Role**: Tambah/edit/suspend user dengan email & password, lalu otomatis terpetakan ke Role → `Mikrotik-Address-List`, limit bandwidth (`Mikrotik-Rate-Limit`), dan `Session-Timeout` di tabel FreeRADIUS (`radcheck`, `radreply`, `radusergroup`, `radgroupreply`) tanpa perlu menambah IP/Pool/Firewall baru di MikroTik.
+- **Manajemen User & Role**: Tambah/edit/suspend user dengan email & password, lalu otomatis terpetakan ke Role → `Framed-Pool` (segmen IP berbeda per Role), `Mikrotik-Address-List`, limit bandwidth (`Mikrotik-Rate-Limit`), dan `Session-Timeout` di tabel FreeRADIUS (`radcheck`, `radreply`, `radusergroup`, `radgroupreply`) tanpa perlu menambah rule firewall baru di MikroTik.
 - **Reset Password Tunggal & Massal**: Reset password satu per satu atau **semua sekaligus / per Role / user terpilih** dengan opsi password acak unik per user atau satu password bersama, ekspor **CSV kredensial baru**, audit log tanpa menyimpan password plaintext, dan opsi **RADIUS CoA Disconnect (UDP 3799)** + batch REST API disconnect.
 - **Monitoring Upload, Download & Bandwidth**: Grafik real-time & historis upload/download seluruh jaringan, distribusi trafik per Role/segmen, top user, serta monitoring sesi aktif `radacct`.
-- **Log Akses Website / DNS (AdGuard Home)**: Sinkronisasi `/control/querylog` AdGuard API yang otomatis **dikorelasikan dengan sesi user FreeRADIUS** (`client_ip` asli `172.16.50.x` + waktu), lengkap dengan filter user/Role/domain/status (`allowed`/`blocked`), Top Domains, dan ekspor CSV.
-- **Audit & Pembersihan RB3011**: Deteksi otomatis IP sekunder, IP Pool, rule firewall, address-list statis, interface list, dan config 802.1X yang tidak terpakai di MikroTik RB3011UiAS-RM, lengkap dengan tombol pembersihan aman dari halaman Pengaturan.
+- **Log Akses Website / DNS (AdGuard Home)**: Sinkronisasi `/control/querylog` AdGuard API yang otomatis **dikorelasikan dengan sesi user FreeRADIUS** (`client_ip` per Role `10.71.33.x` / `10.50.22.x` / `192.168.22.x` + waktu), lengkap dengan filter user/Role/domain/status (`allowed`/`blocked`), Top Domains, dan ekspor CSV.
+- **Audit & Pembersihan RB3011**: Deteksi otomatis IP/Pool yatim, rule firewall redundan, address-list statis tak terpakai, interface list, dan config 802.1X lama di MikroTik RB3011UiAS-RM, lengkap dengan tombol pembersihan aman dari halaman Pengaturan.
 
 ## Struktur Proyek
 ```
@@ -63,7 +63,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Untuk panduan lengkap konfigurasi server Ubuntu, AdGuard Home, **MikroTik RB3011UiAS-RM RouterOS v7** (Hotspot Terpadu single-subnet `172.16.50.0/24`), dan troubleshooting, baca:
+Untuk panduan lengkap konfigurasi server Ubuntu, AdGuard Home, **MikroTik RB3011UiAS-RM RouterOS v7** (Hotspot Terpadu + segmen IP per Role `Framed-Pool` dengan firewall ringkas), dan troubleshooting, baca:
 - [docs/PANDUAN-VIRTUALBOX-BRIDGED.md](docs/PANDUAN-VIRTUALBOX-BRIDGED.md) *(deployment Ubuntu Server di VirtualBox — Opsi A Bridged LAN)*
 - [docs/PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md](docs/PANDUAN-IMPLEMENTASI-MIKROTIK-RB3011.md)
 - [mikrotik/rb3011-ros7-setup.rsc](mikrotik/rb3011-ros7-setup.rsc)

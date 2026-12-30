@@ -15,13 +15,15 @@
 
     <div class="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs text-indigo-900">
       <p>
-        <strong>Mode Hotspot Terpadu Single-Subnet (<code class="font-mono-num">vlan50-access</code> — <code class="font-mono-num">172.16.50.0/24</code>):</strong>
-        Semua client LAN &amp; Wi-Fi memakai 1 subnet tanpa 1:1 NAT (<code class="font-mono-num">Framed-Pool</code> dikosongkan).
-        Hak akses diatur melalui <strong>MikroTik Address-List</strong> (<code class="font-mono-num">vlan-mgmt</code> mendapat akses ke VLAN 10 Infra;
-        role lain otomatis terisolasi ke Internet saja), <strong>Mikrotik-Rate-Limit</strong>, dan <strong>Session-Timeout</strong>.
+        <strong>Mode Hotspot Terpadu (<code class="font-mono-num">vlan50-access</code>) dengan Segmen IP per Role (<code class="font-mono-num">Framed-Pool</code>) &amp; Firewall Ringkas:</strong>
+        Setiap Role mendapat segmen IP berbeda via <strong>MikroTik IP Pool</strong> (<code class="font-mono-num">pool-vlan10</code> → <code class="font-mono-num">10.71.33.x</code>,
+        <code class="font-mono-num">pool-vlan20</code> → <code class="font-mono-num">10.50.22.x</code>,
+        <code class="font-mono-num">pool-vlan99</code> → <code class="font-mono-num">192.168.22.x</code>) dan kebijakan akses via
+        <strong>MikroTik Address-List</strong> (<code class="font-mono-num">vlan-mgmt</code> → akses VLAN 10 Infra; role lain otomatis terisolasi ke Internet saja).
       </p>
       <p class="mt-1 text-[11px] text-indigo-800/90">
-        Menambah Role baru di halaman ini <strong>tidak memerlukan perubahan IP, Pool, atau Firewall di MikroTik RB3011</strong>.
+        Menambah Role baru cukup menambahkan <code class="font-mono-num">/ip/pool</code> + IP gateway sekunder di <code class="font-mono-num">vlan50-access</code> —
+        <strong>tanpa perlu menambah rule firewall maupun <code class="font-mono-num">INTERNAL-NETS</code> di RB3011.</strong>
       </p>
     </div>
 
@@ -122,20 +124,20 @@
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label class="label-text">Subnet CIDR</label>
-                <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="172.16.50.0/24" />
+                <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="10.50.40.0/24" />
               </div>
               <div>
                 <label class="label-text">MikroTik Address-List</label>
                 <input v-model="form.mikrotik_address_list" type="text" class="input-field font-mono-num" placeholder="vlan-staff" />
               </div>
               <div>
-                <label class="label-text">MikroTik IP Pool (Opsional)</label>
-                <input v-model="form.mikrotik_ip_pool" type="text" class="input-field font-mono-num" placeholder="Kosongkan (tanpa 1:1 NAT)" />
+                <label class="label-text">MikroTik IP Pool (Framed-Pool)</label>
+                <input v-model="form.mikrotik_ip_pool" type="text" class="input-field font-mono-num" placeholder="pool-vlan40" />
               </div>
             </div>
             <p class="mt-1.5 text-[11px] text-slate-500">
-              Biarkan <strong>IP Pool</strong> kosong agar client tetap memakai subnet tunggal <code class="font-mono-num">172.16.50.0/24</code>
-              tanpa 1:1 NAT. Kebijakan firewall diterapkan lewat <code class="font-mono-num">Mikrotik-Address-List</code>.
+              Isi <strong>IP Pool (<code class="font-mono-num">Framed-Pool</code>)</strong> agar setiap Role mendapat segmen IP berbeda.
+              Pastikan pool &amp; IP gateway sekunder (<code class="font-mono-num">.1/24</code>) sudah dibuat di <code class="font-mono-num">vlan50-access</code> RB3011.
             </p>
           </div>
 
@@ -216,11 +218,11 @@ function openCreate() {
     slug: '',
     vlan_id: 40,
     vlan_name: '',
-    subnet_cidr: '172.16.50.0/24',
+    subnet_cidr: '10.50.40.0/24',
     rate_limit_up: '20M',
     rate_limit_down: '50M',
-    mikrotik_address_list: 'vlan-new',
-    mikrotik_ip_pool: '',
+    mikrotik_address_list: 'vlan-staff',
+    mikrotik_ip_pool: 'pool-vlan40',
     interim_interval: 60,
     session_timeout: 0,
     color: '#8b5cf6',

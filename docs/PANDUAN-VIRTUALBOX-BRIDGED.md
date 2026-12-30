@@ -20,12 +20,15 @@ flowchart LR
     end
 ```
 
-### Skema IP Default (Hotspot Terpadu Single-Subnet)
-| Peran | VLAN | Subnet / Alamat IP | Keterangan |
+### Skema IP Default (Hotspot Terpadu + Segmen IP per Role `Framed-Pool`)
+| Peran | VLAN / Pool | Subnet / Alamat IP | Keterangan |
 |---|---|---|---|
 | Gateway MikroTik RB3011 | VLAN 10 Mgmt | `10.71.32.1/24` | NAS RADIUS & CoA (`UDP 3799`) |
 | **Ubuntu Server VM (NetMonitor)** | **VLAN 10 Mgmt** | **`10.71.32.10/24`** | FreeRADIUS, AdGuard DNS, Dashboard, API |
-| Client LAN & Wi-Fi (Semua Role) | VLAN 50 Hotspot | `172.16.50.0/24` | 1 subnet tunggal tanpa 1:1 NAT; DNS ke `10.71.32.10` |
+| Gerbang Login Hotspot | VLAN 50 (`pool-access`) | `172.16.50.0/24` | DHCP awal sebelum login Hotspot |
+| Pool Role MGMT | `pool-vlan10` | `10.71.33.0/24` | `to-address` Role `mgmt` (`vlan-mgmt`) |
+| Pool Role BOD | `pool-vlan20` | `10.50.22.0/24` | `to-address` Role `bod` (`vlan-bod`) |
+| Pool Role Guest | `pool-vlan99` | `192.168.22.0/24` | `to-address` Role `guest` (`vlan-guest`) |
 | Port Darurat MikroTik | Off-Bridge (`ether10`) | `192.168.88.1/24` | Manajemen aman saat apply `.rsc` |
 
 ---
@@ -200,13 +203,13 @@ Skrip auto-setup telah membuat file [`mikrotik/rb3011-ros7-generated.rsc`](../mi
      - Klik **Test Koneksi AdGuard** (URL `http://adguard:80`) → harus hijau **Terhubung**.
      - Klik **Test Paket CoA** → balasan **Disconnect-NAK diterima** menandakan komunikasi UDP `3799` & secret dengan RB3011 sudah cocok.
 4. **Cek querylog AdGuard:**
-   - Dari client Hotspot (`172.16.50.x`), akses sebuah website, lalu pastikan domain muncul di `http://10.71.32.10:8080` dengan **IP asli client** (bukan `10.71.32.1`) dan tersinkronisasi ke dashboard NetMonitor.
+   - Dari client Hotspot (`10.71.33.x` / `10.50.22.x` / `192.168.22.x`), akses sebuah website, lalu pastikan domain muncul di `http://10.71.32.10:8080` dengan **IP `to-address` asli client** (bukan `10.71.32.1`) dan tersinkronisasi ke dashboard NetMonitor.
 5. **Uji autentikasi FreeRADIUS:**
    - Buat 1 user uji di menu **Manajemen User**, lalu uji dari terminal Ubuntu VM:
      ```bash
      docker exec -it netmonitor-freeradius radtest user.uji@company.local 'PasswordUser' 127.0.0.1 0 testing123
      ```
-   - Harus menampilkan `Received Access-Accept` beserta `Mikrotik-Address-List`, `Mikrotik-Rate-Limit`, dan `Acct-Interim-Interval`.
+   - Harus menampilkan `Received Access-Accept` beserta `Framed-Pool`, `Mikrotik-Address-List`, `Mikrotik-Rate-Limit`, dan `Acct-Interim-Interval`.
 
 ---
 

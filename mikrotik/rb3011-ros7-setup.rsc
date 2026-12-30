@@ -1,20 +1,20 @@
 # ==============================================================================
 # NetMonitor — Skrip Konfigurasi MikroTik RB3011UiAS-RM (RouterOS v7)
-# Mode: Hotspot Terpadu Single-Subnet (vlan50-access, 172.16.50.0/24)
+# Mode: Hotspot Terpadu (vlan50-access) + Segmen IP per Role (Framed-Pool)
+#       dengan Firewall Minimal (3 NAT + 17 Filter, tanpa INTERNAL-NETS/dot1x)
 # ==============================================================================
 # CARA KERJA:
 # - Semua user (kabel LAN ether4-ether9 maupun 1 SSID Wi-Fi AP di ether2) masuk
 #   ke 1 jaringan akses terisolasi: VLAN 50 (vlan50-access, 172.16.50.0/24).
-# - TIDAK memakai Framed-Pool 1:1 NAT, IP gateway sekunder, maupun 802.1X.
 # - Saat login email & password di captive portal Hotspot, FreeRADIUS membaca
 #   Role user di Dashboard NetMonitor dan otomatis mengembalikan:
+#     * Framed-Pool           -> IP 1:1 (to-address) berbeda tiap Role
 #     * Mikrotik-Address-List -> Grup firewall (vlan-mgmt / vlan-bod / vlan-guest)
 #     * Mikrotik-Rate-Limit   -> Limit bandwidth Upload/Download
 #     * Acct-Interim-Interval -> Update trafik radacct per 60 detik
 #     * Session-Timeout       -> Durasi maksimal sesi (mis. 4 jam untuk Guest)
-# - Menambah Role baru di Dashboard TIDAK memerlukan perubahan IP, Pool, atau
-#   Firewall di MikroTik (cukup set Mikrotik-Address-List selain vlan-mgmt
-#   untuk otomatis terisolasi ke Internet saja).
+# - Menambah Role baru cukup menambahkan /ip/pool + 1 IP gateway sekunder di
+#   vlan50-access — TIDAK perlu menambah address-list maupun rule firewall baru!
 #
 # PERINGATAN PENTING SEBELUM MENJALANKAN:
 # 1. Cadangkan konfigurasi router terlebih dahulu:
@@ -88,18 +88,30 @@ add bridge=bridge-lan vlan-ids=10 tagged=bridge-lan untagged=ether2,ether3 comme
 add bridge=bridge-lan vlan-ids=50 tagged=bridge-lan,ether2 untagged=ether4,ether5,ether6,ether7,ether8,ether9 comment="VLAN 50 Gerbang Hotspot"
 
 # ------------------------------------------------------------------------------
-# 3. IP Address (3 Total), DNS Router, IP Pool (2 Total) & DHCP Server (2 Total)
+# 3. IP Address, DNS Router, IP Pools (Dynamic Framed-Pool) & DHCP Server
 # ------------------------------------------------------------------------------
 /ip/address
-add address=10.71.32.1/24  interface=vlan10-mgmt   comment="GW VLAN 10 Infra (Server & AP)"
-add address=172.16.50.1/24 interface=vlan50-access comment="GW VLAN 50 Gerbang Hotspot"
+add address=10.71.32.1/24   interface=vlan10-mgmt   comment="GW VLAN 10 Infra (Server & AP)"
+add address=172.16.50.1/24  interface=vlan50-access comment="GW VLAN 50 Gerbang Hotspot"
+# WAJIB: IP gateway sekunder pada vlan50-access untuk setiap subnet Framed-Pool
+# agar paket balasan internet & AdGuard ke to-address (1:1 NAT) punya connected
+# route kembali ke vlan50-access (tanpa ini, Tx Rate = 0 bps / tidak ada internet!).
+add address=10.71.33.1/24   interface=vlan50-access comment="GW Pool Role MGMT (pool-vlan10)"
+add address=10.50.22.1/24   interface=vlan50-access comment="GW Pool Role BOD (pool-vlan20)"
+add address=192.168.22.1/24 interface=vlan50-access comment="GW Pool Role Guest (pool-vlan99)"
 
 /ip/dns
 set servers=10.71.32.10 allow-remote-requests=yes
 
 /ip/pool
+# Pool infrastruktur & DHCP awal sebelum user login Hotspot
 add name=pool-infra  ranges=10.71.32.50-10.71.32.99
 add name=pool-access ranges=172.16.50.10-172.16.50.250
+# Pool dinamis yang diberikan FreeRADIUS via Framed-Pool sesuai Role Dashboard!
+# pool-vlan10 memakai 10.71.33.0/24 agar tidak bentrok ARP dengan Infra 10.71.32.0/24.
+add name=pool-vlan10 ranges=10.71.33.10-10.71.33.240
+add name=pool-vlan20 ranges=10.50.22.10-10.50.22.240
+add name=pool-vlan99 ranges=192.168.22.10-192.168.22.240
 
 /ip/dhcp-server
 add name=dhcp-infra  interface=vlan10-mgmt   address-pool=pool-infra  lease-time=12h disabled=no
@@ -126,11 +138,11 @@ add service=hotspot \
 set accept=yes port=3799
 
 # ------------------------------------------------------------------------------
-# 5. Hotspot Terpadu Single-Subnet (Tanpa 1:1 NAT Framed-Pool)
+# 5. Hotspot Terpadu di vlan50-access (Dynamic Framed-Pool per Role)
 # ------------------------------------------------------------------------------
-# address-pool=none mencegah alokasi pool ganda/1:1 NAT — client tetap memakai
-# IP DHCP aslinya (172.16.50.x) sehingga routing, firewall, dan log AdGuard
-# tetap 1:1 bersih dan hemat CPU RB3011.
+# WAJIB address-pool=none pada Hotspot server DAN user profile default agar
+# RouterOS mengikuti atribut `Framed-Pool` dari FreeRADIUS untuk 1:1 NAT
+# `to-address` sesuai Role (10.71.33.x / 10.50.22.x / 192.168.22.x).
 # JANGAN buat user lokal di /ip/hotspot/user dan JANGAN aktifkan mode `trial`!
 /ip/hotspot/profile
 add name=hsprof-netmonitor \
@@ -170,8 +182,8 @@ add list=MGMT interface=ether10
 
 /ip/firewall/nat
 # Masquerade HANYA ke WAN (ether1). JANGAN masquerade trafik antar jaringan internal
-# agar AdGuard Home (10.71.32.10) tetap melihat IP asli client (172.16.50.x)
-# sesuai Framed-IP-Address di tabel radacct!
+# agar AdGuard Home (10.71.32.10) tetap melihat IP to-address asli client
+# (10.71.33.x / 10.50.22.x / 192.168.22.x) sesuai Framed-IP-Address di radacct!
 add chain=srcnat out-interface-list=WAN action=masquerade comment="NAT Internet Only"
 
 # Paksa semua query DNS port 53 dari user Hotspot YANG SUDAH LOGIN menuju AdGuard Home.
@@ -210,6 +222,10 @@ add chain=forward in-interface=vlan50-access hotspot=auth out-interface-list=WAN
 
 # Default deny untuk seluruh trafik lain dari vlan50-access (belum login / lintas client / ke internal)
 add chain=forward in-interface=vlan50-access action=drop comment="BLOCK All Other Hotspot Traffic"
+
+# Template menambah Role kustom baru (mis. pool-vlan40 — TANPA ubah firewall!):
+#   /ip/pool add name=pool-vlan40 ranges=10.50.40.10-10.50.40.240
+#   /ip/address add address=10.50.40.1/24 interface=vlan50-access comment="GW Pool Role Staff (pool-vlan40)"
 
 # Tolak koneksi baru tak diminta dari WAN yang tidak melalui dstnat
 add chain=forward in-interface-list=WAN connection-state=new connection-nat-state=!dstnat action=drop comment="Drop Unsolicited WAN Forward"

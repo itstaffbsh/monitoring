@@ -55,7 +55,7 @@
       <div>
         <strong>{{ overview.unmappedDnsQueries }} query DNS belum terpetakan ke user.</strong>
         Pastikan redirect DNS Hotspot di RB3011 memakai chain <code class="font-mono-num">pre-hotspot</code> (tanpa masquerade internal)
-        agar AdGuard Home melihat IP asli client (<code class="font-mono-num">172.16.50.x</code>).
+        agar AdGuard Home melihat IP asli client per Role (<code class="font-mono-num">10.71.33.x</code> / <code class="font-mono-num">10.50.22.x</code> / <code class="font-mono-num">192.168.22.x</code>).
       </div>
       <div class="flex shrink-0 gap-3">
         <NuxtLink to="/logs" class="font-semibold underline hover:text-amber-950">Lihat Log DNS</NuxtLink>
