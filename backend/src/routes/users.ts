@@ -10,6 +10,12 @@ import {
   removeUserFromRadius,
   syncUserToRadius,
 } from '../services/radius.js'
+import {
+  buildUsersImportTemplateXlsx,
+  parseUsersSpreadsheet,
+  type ParsedImportUserRow,
+  type SkippedImportRow,
+} from '../services/spreadsheet.js'
 import { rangeToCutoffIso, toNumber, type AppVariables, type RoleRow, type UserRow } from '../types.js'
 
 const createUserSchema = z.object({
@@ -195,6 +201,138 @@ userRoutes.post('/reset-passwords/bulk', async (c) => {
     },
     message: `Berhasil mereset password ${credentials.length} user (${scopeLabel}).`,
   })
+})
+
+userRoutes.get('/import/template', () => {
+  const xlsxBuf = buildUsersImportTemplateXlsx()
+  return new Response(new Uint8Array(xlsxBuf), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="template-import-user.xlsx"',
+    },
+  })
+})
+
+userRoutes.post('/import', async (c) => {
+  const formData = await c.req.formData().catch(() => null)
+  if (!formData) {
+    return c.json({ error: 'Format upload tidak valid. Gunakan multipart/form-data.' }, 400)
+  }
+
+  const file = formData.get('file')
+  if (!file || typeof file === 'string' || typeof (file as Blob).arrayBuffer !== 'function') {
+    return c.json({ error: 'Pilih file Excel (.xlsx) atau CSV terlebih dahulu.' }, 400)
+  }
+  const upload = file as Blob & { name?: string }
+  if (upload.size === 0) {
+    return c.json({ error: 'File yang diunggah kosong.' }, 400)
+  }
+  if (upload.size > 5 * 1024 * 1024) {
+    return c.json({ error: 'Ukuran file maksimal 5 MB.' }, 400)
+  }
+
+  const roleId = Number(formData.get('role_id'))
+  if (!Number.isInteger(roleId) || roleId <= 0) {
+    return c.json({ error: 'Pilih Role / VLAN yang valid.' }, 400)
+  }
+
+  const password = String(formData.get('password') ?? '')
+  if (password.length < 6 || password.length > 64) {
+    return c.json({ error: 'Password minimal 6 karakter dan maksimal 64 karakter.' }, 400)
+  }
+
+  const db = getDb()
+  const role = await db.queryOne<RoleRow>('SELECT * FROM nm_roles WHERE id = $1', [roleId])
+  if (!role) return c.json({ error: 'Role/VLAN tidak ditemukan.' }, 404)
+
+  const buffer = Buffer.from(await upload.arrayBuffer())
+  let parsed
+  try {
+    parsed = parseUsersSpreadsheet(buffer, upload.name || 'import.xlsx')
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Gagal membaca file spreadsheet.' }, 400)
+  }
+
+  if (parsed.totalDataRows === 0) {
+    return c.json({ error: 'File tidak berisi data user. Pastikan terdapat kolom Nama Lengkap dan Email.' }, 400)
+  }
+  if (parsed.rows.length > 1000) {
+    return c.json({ error: 'Maksimal 1000 user dalam satu kali import.' }, 400)
+  }
+
+  const existingEmails = new Set<string>()
+  const candidateEmails = parsed.rows.map((r) => r.email.toLowerCase())
+  const chunkSize = 200
+  for (let i = 0; i < candidateEmails.length; i += chunkSize) {
+    const chunk = candidateEmails.slice(i, i + chunkSize)
+    const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ')
+    const found = await db.query<{ email: string }>(
+      `SELECT LOWER(email) AS email FROM nm_users WHERE LOWER(email) IN (${placeholders})`,
+      chunk,
+    )
+    for (const row of found) existingEmails.add(row.email)
+  }
+
+  const skipped: SkippedImportRow[] = [...parsed.skipped]
+  const toCreate: ParsedImportUserRow[] = []
+  for (const row of parsed.rows) {
+    if (existingEmails.has(row.email)) {
+      skipped.push({
+        rowNumber: row.rowNumber,
+        fullName: row.fullName,
+        email: row.email,
+        reason: 'Email sudah terdaftar',
+      })
+      continue
+    }
+    toCreate.push(row)
+  }
+
+  const created: Array<{ id: number; fullName: string; email: string; department: string }> = []
+  if (toCreate.length > 0) {
+    const now = new Date().toISOString()
+    await db.transaction(async (tx) => {
+      for (const row of toCreate) {
+        const id = await insertReturningId(
+          tx,
+          `INSERT INTO nm_users
+            (full_name, email, department, role_id, status, static_ip, last_ip, must_reset_password, password_updated_at, notes, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, 'active', NULL, NULL, 0, $5, $6, $5, $5)`,
+          [row.fullName, row.email, row.department, role.id, now, row.notes],
+        )
+        await syncUserToRadius(tx, {
+          email: row.email,
+          roleSlug: role.slug,
+          status: 'active',
+          staticIp: null,
+          newPassword: password,
+        })
+        created.push({
+          id,
+          fullName: row.fullName,
+          email: row.email,
+          department: row.department,
+        })
+      }
+    })
+  }
+
+  return c.json(
+    {
+      role: { id: role.id, name: role.name, vlanId: role.vlan_id, slug: role.slug },
+      sharedPassword: password,
+      totalRows: parsed.totalDataRows,
+      createdCount: created.length,
+      skippedCount: skipped.length,
+      created,
+      skipped,
+      message: created.length > 0
+        ? `${created.length} user berhasil diimport ke ${role.name} (VLAN ${role.vlan_id}) & FreeRADIUS${skipped.length > 0 ? ` (${skipped.length} baris dilewati)` : ''}.`
+        : `Tidak ada user baru yang diimport (${skipped.length} baris dilewati).`,
+    },
+    created.length > 0 ? 201 : 200,
+  )
 })
 
 userRoutes.get('/', async (c) => {

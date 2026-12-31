@@ -32,6 +32,10 @@
           <RefreshCw class="h-4 w-4" />
           Reset Massal {{ selectedIds.length > 0 ? `(${selectedIds.length})` : 'Semua' }}
         </button>
+        <button class="btn-secondary" @click="showImportModal = true">
+          <FileSpreadsheet class="h-4 w-4" />
+          Import Excel
+        </button>
         <button class="btn-primary" @click="openCreateModal">
           <UserPlus class="h-4 w-4" />
           Tambah User
@@ -209,23 +213,12 @@
             />
           </div>
 
-          <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label class="label-text">Status Akun</label>
-              <select v-model="form.status" class="input-field">
-                <option value="active">Aktif</option>
-                <option value="suspended">Suspended (Reject Auth)</option>
-              </select>
-            </div>
-            <div>
-              <label class="label-text">Static IP (Opsional)</label>
-              <input v-model="form.static_ip" type="text" class="input-field font-mono-num" placeholder="10.50.22.50" />
-            </div>
-          </div>
-
-          <div v-if="!editingUser">
-            <label class="label-text">Static IP / Framed-IP-Address (Opsional)</label>
-            <input v-model="form.static_ip" type="text" class="input-field font-mono-num" placeholder="Biarkan kosong untuk DHCP VLAN" />
+          <div v-else>
+            <label class="label-text">Status Akun</label>
+            <select v-model="form.status" class="input-field">
+              <option value="active">Aktif</option>
+              <option value="suspended">Suspended (Reject Auth)</option>
+            </select>
           </div>
 
           <div>
@@ -278,11 +271,18 @@
       @close="showBulkReset = false"
       @reset-done="onBulkDone"
     />
+
+    <ImportUsersModal
+      :open="showImportModal"
+      :roles="roles"
+      @close="showImportModal = false"
+      @imported="loadUsers(1)"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { Copy, Eye, KeyRound, Pencil, RefreshCw, Search, Trash2, UserPlus, X } from 'lucide-vue-next'
+import { Copy, Eye, FileSpreadsheet, KeyRound, Pencil, RefreshCw, Search, Trash2, UserPlus, X } from 'lucide-vue-next'
 
 const { request } = useApi()
 const { formatBytes } = useFormat()
@@ -307,6 +307,7 @@ const createdPasswordInfo = ref<{ email: string; password: string } | null>(null
 const showSingleReset = ref(false)
 const resetTarget = ref<any>(null)
 const showBulkReset = ref(false)
+const showImportModal = ref(false)
 
 const form = reactive({
   full_name: '',
@@ -316,7 +317,6 @@ const form = reactive({
   password: '',
   auto_generate_password: true,
   status: 'active',
-  static_ip: '',
   notes: '',
 })
 
@@ -370,7 +370,6 @@ function openCreateModal() {
   form.password = ''
   form.auto_generate_password = true
   form.status = 'active'
-  form.static_ip = ''
   form.notes = ''
   showUserModal.value = true
 }
@@ -384,7 +383,6 @@ function openEditModal(u: any) {
   form.department = u.department || ''
   form.role_id = u.roleId
   form.status = u.status
-  form.static_ip = u.staticIp || ''
   form.notes = u.notes || ''
   showUserModal.value = true
 }
@@ -402,7 +400,6 @@ async function submitUser() {
           department: form.department,
           role_id: form.role_id,
           status: form.status,
-          static_ip: form.static_ip || null,
           notes: form.notes,
           disconnect_on_change: true,
         },
@@ -418,7 +415,6 @@ async function submitUser() {
           role_id: form.role_id,
           password: form.auto_generate_password ? undefined : form.password,
           auto_generate_password: form.auto_generate_password,
-          static_ip: form.static_ip || null,
           notes: form.notes,
         },
       })
