@@ -28,7 +28,7 @@
       <!-- Nav -->
       <nav class="flex-1 space-y-1 overflow-y-auto px-3 py-4">
         <NuxtLink
-          v-for="item in navItems"
+          v-for="item in visibleNavItems"
           :key="item.to"
           :to="item.to"
           :class="[
@@ -51,7 +51,15 @@
             {{ initials }}
           </div>
           <div class="min-w-0 flex-1">
-            <p class="truncate text-xs font-semibold text-white">{{ admin?.name || 'Admin IT' }}</p>
+            <div class="flex items-center gap-1.5">
+              <p class="truncate text-xs font-semibold text-white">{{ admin?.name || 'Admin IT' }}</p>
+              <span
+                class="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase"
+                :class="roleBadgeClass"
+              >
+                {{ roleLabel }}
+              </span>
+            </div>
             <p class="truncate text-[11px] text-slate-400">{{ admin?.email }}</p>
           </div>
         </div>
@@ -114,25 +122,49 @@ import {
   Network,
   Settings,
   ShieldCheck,
+  UserCog,
   Users,
 } from 'lucide-vue-next'
 
 const route = useRoute()
-const { admin, logout } = useAuth()
+const { admin, refreshMe, logout } = useAuth()
 const { request } = useApi()
 
 const mobileOpen = ref(false)
 const healthDemoMode = ref(false)
 
 const navItems = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard },
-  { to: '/users', label: 'Manajemen User', icon: Users },
-  { to: '/roles', label: 'Role & VLAN', icon: Network },
-  { to: '/sessions', label: 'Sesi & Bandwidth', icon: Activity },
-  { to: '/logs', label: 'Log Akses (AdGuard)', icon: Globe },
-  { to: '/auth-logs', label: 'Log Auth & Audit', icon: KeyRound },
-  { to: '/settings', label: 'Pengaturan', icon: Settings },
+  { to: '/', label: 'Overview', icon: LayoutDashboard, superadminOnly: false },
+  { to: '/users', label: 'Manajemen User', icon: Users, superadminOnly: false },
+  { to: '/roles', label: 'Role & VLAN', icon: Network, superadminOnly: false },
+  { to: '/sessions', label: 'Sesi & Bandwidth', icon: Activity, superadminOnly: false },
+  { to: '/logs', label: 'Log Akses (AdGuard)', icon: Globe, superadminOnly: false },
+  { to: '/auth-logs', label: 'Log Auth & Audit', icon: KeyRound, superadminOnly: false },
+  { to: '/admins', label: 'Admin Dashboard', icon: UserCog, superadminOnly: true },
+  { to: '/settings', label: 'Pengaturan', icon: Settings, superadminOnly: false },
 ]
+
+const visibleNavItems = computed(() => {
+  const role = admin.value?.role
+  if (role && role !== 'superadmin') {
+    return navItems.filter((item) => !item.superadminOnly)
+  }
+  return navItems
+})
+
+const roleLabel = computed(() => {
+  const role = admin.value?.role
+  if (role === 'superadmin') return 'Super Admin'
+  if (role === 'viewer') return 'Viewer'
+  return 'Admin IT'
+})
+
+const roleBadgeClass = computed(() => {
+  const role = admin.value?.role
+  if (role === 'superadmin') return 'bg-emerald-500/20 text-emerald-300'
+  if (role === 'viewer') return 'bg-slate-700 text-slate-300'
+  return 'bg-sky-500/20 text-sky-300'
+})
 
 function isActive(target: string) {
   if (target === '/') return route.path === '/'
@@ -147,6 +179,7 @@ const pageTitle = computed(() => {
   if (route.path === '/sessions') return 'Sesi Aktif & Bandwidth'
   if (route.path === '/logs') return 'Log Akses DNS (AdGuard Home)'
   if (route.path === '/auth-logs') return 'Log Autentikasi & Audit Reset'
+  if (route.path === '/admins') return 'Manajemen Admin Dashboard'
   if (route.path === '/settings') return 'Pengaturan Integrasi'
   return 'NetMonitor IT'
 })
@@ -161,6 +194,11 @@ const initials = computed(() => {
 })
 
 onMounted(async () => {
+  try {
+    await refreshMe()
+  } catch {
+    // 401 handled by useApi redirect to /login
+  }
   try {
     const h = await request<{ demoMode: boolean }>('/api/health')
     healthDemoMode.value = h.demoMode

@@ -78,12 +78,9 @@ export async function seedDatabase(db: DbClient): Promise<void> {
   // 1. Default settings
   await ensureDefaultSettings(db)
 
-  // 2. Default IT Admin
-  const existingAdmin = await db.queryOne<{ id: number }>(
-    'SELECT id FROM nm_admins WHERE email = $1',
-    [env.defaultAdminEmail.toLowerCase()],
-  )
-  if (!existingAdmin) {
+  // 2. Default IT Admin (hanya dibuat jika tabel nm_admins masih kosong)
+  const adminCountRow = await db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM nm_admins')
+  if (Number(adminCountRow?.cnt ?? 0) === 0) {
     await db.execute(
       `INSERT INTO nm_admins (email, name, password_hash, role, created_at, updated_at)
        VALUES ($1, $2, $3, 'superadmin', $4, $4)`,

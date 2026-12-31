@@ -1,5 +1,5 @@
 export default defineNuxtRouteMiddleware((to) => {
-  const { isAuthenticated } = useAuth()
+  const { isAuthenticated, admin } = useAuth()
   const normalizedPath = to.path.replace(/\/+$/, '') || '/'
   if (normalizedPath === '/login') {
     if (isAuthenticated.value) return navigateTo('/')
@@ -7,5 +7,8 @@ export default defineNuxtRouteMiddleware((to) => {
   }
   if (!isAuthenticated.value) {
     return navigateTo('/login')
+  }
+  if (normalizedPath === '/admins' && admin.value && admin.value.role !== 'superadmin') {
+    return navigateTo('/')
   }
 })

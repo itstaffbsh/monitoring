@@ -6,7 +6,8 @@ import { env } from './config.js'
 import { closeDb, getDb } from './db/index.js'
 import { initSchema } from './db/schema.js'
 import { seedDatabase } from './db/seed.js'
-import { requireAuth } from './middleware/auth.js'
+import { requireAuth, requireSuperAdmin, requireWriteAccess } from './middleware/auth.js'
+import { adminRoutes } from './routes/admins.js'
 import { authRoutes } from './routes/auth.js'
 import { dashboardRoutes } from './routes/dashboard.js'
 import { integrationRoutes } from './routes/integrations.js'
@@ -60,21 +61,24 @@ app.get('/api/health', (c) => {
 app.route('/api/auth', authRoutes)
 app.route('/api/integrations', integrationRoutes)
 
-// Proteksi semua route monitoring & manajemen dengan JWT
+// Proteksi semua route monitoring & manajemen dengan JWT (+ RBAC write guard & superadmin guard)
 app.use('/api/dashboard/*', requireAuth)
-app.use('/api/roles', requireAuth)
-app.use('/api/roles/*', requireAuth)
-app.use('/api/users', requireAuth)
-app.use('/api/users/*', requireAuth)
-app.use('/api/logs/*', requireAuth)
-app.use('/api/settings', requireAuth)
-app.use('/api/settings/*', requireAuth)
+app.use('/api/roles', requireAuth, requireWriteAccess)
+app.use('/api/roles/*', requireAuth, requireWriteAccess)
+app.use('/api/users', requireAuth, requireWriteAccess)
+app.use('/api/users/*', requireAuth, requireWriteAccess)
+app.use('/api/logs/*', requireAuth, requireWriteAccess)
+app.use('/api/settings', requireAuth, requireWriteAccess)
+app.use('/api/settings/*', requireAuth, requireWriteAccess)
+app.use('/api/admins', requireAuth, requireSuperAdmin)
+app.use('/api/admins/*', requireAuth, requireSuperAdmin)
 
 app.route('/api/dashboard', dashboardRoutes)
 app.route('/api/roles', roleRoutes)
 app.route('/api/users', userRoutes)
 app.route('/api/logs', logRoutes)
 app.route('/api/settings', settingsRoutes)
+app.route('/api/admins', adminRoutes)
 
 async function main() {
   const db = getDb()

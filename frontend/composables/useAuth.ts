@@ -51,10 +51,30 @@ export function useAuth() {
     navigateTo('/login')
   }
 
+  async function refreshMe() {
+    hydrate()
+    if (!token.value) return null
+    const { request } = useApi()
+    const res = await request<{ admin: AdminProfile }>('/api/auth/me')
+    if (res?.admin) {
+      admin.value = res.admin
+      if (import.meta.client) {
+        localStorage.setItem('nm_admin', JSON.stringify(res.admin))
+      }
+      return res.admin
+    }
+    return null
+  }
+
   const isAuthenticated = computed(() => {
     hydrate()
     return Boolean(token.value)
   })
 
-  return { admin, token, isAuthenticated, hydrate, login, logout }
+  const isSuperAdmin = computed(() => {
+    hydrate()
+    return admin.value?.role === 'superadmin'
+  })
+
+  return { admin, token, isAuthenticated, isSuperAdmin, hydrate, refreshMe, login, logout }
 }
