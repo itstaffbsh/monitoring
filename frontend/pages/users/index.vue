@@ -103,7 +103,6 @@
               <td class="px-4 py-3 text-right font-mono-num text-xs text-slate-600">
                 <NuxtLink :to="`/users/${u.id}`" class="hover:text-indigo-600 hover:underline">
                   {{ u.dnsQueries }}
-                  <span v-if="u.blockedQueries > 0" class="text-rose-600">({{ u.blockedQueries }})</span>
                 </NuxtLink>
               </td>
               <td class="px-4 py-3">

@@ -48,21 +48,6 @@
       <NuxtLink to="/settings" class="font-semibold underline hover:text-rose-950">Periksa Pengaturan</NuxtLink>
     </div>
 
-    <div
-      v-if="overview && overview.unmappedDnsQueries > 0"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
-    >
-      <div>
-        <strong>{{ overview.unmappedDnsQueries }} query DNS belum terpetakan ke user.</strong>
-        Pastikan redirect DNS Hotspot di RB3011 memakai chain <code class="font-mono-num">pre-hotspot</code> (tanpa masquerade internal)
-        agar AdGuard Home melihat IP asli client per Role (<code class="font-mono-num">10.71.33.x</code> / <code class="font-mono-num">10.50.22.x</code> / <code class="font-mono-num">192.168.22.x</code>).
-      </div>
-      <div class="flex shrink-0 gap-3">
-        <NuxtLink to="/logs" class="font-semibold underline hover:text-amber-950">Lihat Log DNS</NuxtLink>
-        <NuxtLink to="/settings" class="font-semibold underline hover:text-amber-950">Atur Sync RB3011</NuxtLink>
-      </div>
-    </div>
-
     <!-- KPI Grid -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard
@@ -93,12 +78,12 @@
       </StatCard>
 
       <StatCard
-        title="Query DNS / Diblokir"
-        :value="`${overview?.totalDnsQueries ?? 0} / ${overview?.blockedDnsQueries ?? 0}`"
-        :subtitle="`${blockedPercent}% terblokir AdGuard Home`"
-        tone="rose"
+        title="Akses DNS User"
+        :value="overview?.totalDnsQueries ?? 0"
+        :subtitle="`${overview?.uniqueDnsDomains ?? 0} domain unik diakses`"
+        tone="amber"
       >
-        <template #icon><ShieldAlert class="h-5 w-5" /></template>
+        <template #icon><Globe class="h-5 w-5" /></template>
       </StatCard>
     </div>
 
@@ -162,7 +147,6 @@
                 <td class="px-4 py-2.5 text-right font-mono-num text-xs text-emerald-700">{{ formatBytes(u.downloadBytes) }}</td>
                 <td class="px-4 py-2.5 text-right font-mono-num text-xs text-slate-600">
                   {{ u.dnsQueries }}
-                  <span v-if="u.blockedQueries > 0" class="text-rose-600">({{ u.blockedQueries }})</span>
                 </td>
               </tr>
             </tbody>
@@ -227,7 +211,7 @@
           <div>
             <h2 class="text-sm font-bold text-slate-900">Aktivitas Akses Website / Domain Terbaru (AdGuard Home)</h2>
             <p class="text-xs text-slate-500">
-              Domain yang diakses seluruh client
+              Domain yang diakses oleh user terdaftar
               <span v-if="overview?.lastDnsSyncAt"> • Sync terakhir: {{ formatDateTime(overview.lastDnsSyncAt) }}</span>
             </p>
           </div>
@@ -250,17 +234,15 @@
                 <th class="px-4 py-2.5">User / IP Client</th>
                 <th class="px-4 py-2.5">VLAN</th>
                 <th class="px-4 py-2.5">Domain</th>
-                <th class="px-4 py-2.5">Status</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
               <tr v-for="l in recentDns" :key="l.id" class="hover:bg-slate-50">
                 <td class="whitespace-nowrap px-4 py-2 font-mono-num text-slate-500">{{ formatDateTime(l.queried_at) }}</td>
                 <td class="px-4 py-2">
-                  <NuxtLink v-if="l.user_id" :to="`/users/${l.user_id}`" class="font-semibold text-slate-900 hover:text-indigo-600">
+                  <NuxtLink :to="`/users/${l.user_id}`" class="font-semibold text-slate-900 hover:text-indigo-600">
                     {{ l.full_name || l.username }}
                   </NuxtLink>
-                  <span v-else class="text-amber-700">Belum terpetakan</span>
                   <p class="font-mono-num text-[11px] text-slate-400">{{ l.client_ip }}</p>
                 </td>
                 <td class="px-4 py-2">
@@ -268,20 +250,10 @@
                   <span v-else class="text-slate-400">-</span>
                 </td>
                 <td class="px-4 py-2 font-mono-num font-medium text-slate-900">{{ l.domain }}</td>
-                <td class="px-4 py-2">
-                  <span
-                    :class="[
-                      'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase',
-                      l.status === 'blocked' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700',
-                    ]"
-                  >
-                    {{ l.status }}
-                  </span>
-                </td>
               </tr>
               <tr v-if="recentDns.length === 0">
-                <td colspan="5" class="px-4 py-8 text-center text-xs text-slate-400">
-                  Belum ada data akses DNS dari AdGuard Home. Klik <strong>Sync AdGuard</strong> atau periksa pengaturan DNS/RB3011.
+                <td colspan="4" class="px-4 py-8 text-center text-xs text-slate-400">
+                  Belum ada data akses DNS user dari AdGuard Home. Klik <strong>Sync AdGuard</strong> atau periksa pengaturan DNS/RB3011.
                 </td>
               </tr>
             </tbody>
@@ -289,43 +261,26 @@
         </div>
       </div>
 
-      <div class="card space-y-5 p-5">
-        <div>
-          <h3 class="mb-2.5 text-sm font-bold text-slate-900">Top Domain Diakses</h3>
-          <div v-if="dnsSummary?.topAllowed?.length" class="space-y-1.5">
-            <div
-              v-for="d in dnsSummary.topAllowed.slice(0, 8)"
-              :key="`a-${d.domain}`"
-              class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5 text-xs"
-            >
-              <span class="truncate font-mono-num text-slate-800">{{ d.domain }}</span>
-              <span class="ml-2 shrink-0 font-mono-num font-bold text-emerald-700">{{ d.hits }}</span>
-            </div>
+      <div class="card p-5">
+        <h3 class="mb-2.5 text-sm font-bold text-slate-900">Top Domain Diakses</h3>
+        <div v-if="dnsSummary?.topAllowed?.length" class="space-y-1.5">
+          <div
+            v-for="d in dnsSummary.topAllowed.slice(0, 10)"
+            :key="`a-${d.domain}`"
+            class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5 text-xs"
+          >
+            <span class="truncate font-mono-num text-slate-800">{{ d.domain }}</span>
+            <span class="ml-2 shrink-0 font-mono-num font-bold text-emerald-700">{{ d.hits }}</span>
           </div>
-          <p v-else class="text-xs text-slate-400">Belum ada domain diizinkan.</p>
         </div>
-
-        <div class="border-t border-slate-100 pt-4">
-          <h3 class="mb-2.5 text-sm font-bold text-slate-900">Top Domain Diblokir</h3>
-          <div v-if="dnsSummary?.topBlocked?.length" class="space-y-1.5">
-            <div
-              v-for="d in dnsSummary.topBlocked.slice(0, 8)"
-              :key="`b-${d.domain}`"
-              class="flex items-center justify-between rounded-lg bg-rose-50/70 px-3 py-1.5 text-xs"
-            >
-              <span class="truncate font-mono-num text-rose-900">{{ d.domain }}</span>
-              <span class="ml-2 shrink-0 font-mono-num font-bold text-rose-700">{{ d.hits }}</span>
-            </div>
-          </div>
-          <p v-else class="text-xs text-slate-400">Tidak ada domain diblokir pada rentang ini.</p>
-        </div>
+        <p v-else class="text-xs text-slate-400">Belum ada domain diakses user pada rentang ini.</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ArrowDownCircle, ArrowUpCircle, RefreshCw, ShieldAlert, Users } from 'lucide-vue-next'
+import { ArrowDownCircle, ArrowUpCircle, Globe, RefreshCw, Users } from 'lucide-vue-next'
 
 const { request } = useApi()
 const { formatBytes, formatBps, formatDateTime, formatDuration } = useFormat()
@@ -348,13 +303,6 @@ const topUsers = ref<any[]>([])
 const sessions = ref<any[]>([])
 const recentDns = ref<any[]>([])
 const dnsSummary = ref<any>(null)
-
-const blockedPercent = computed(() => {
-  const total = overview.value?.totalDnsQueries || 0
-  const blocked = overview.value?.blockedDnsQueries || 0
-  if (!total) return 0
-  return ((blocked / total) * 100).toFixed(1)
-})
 
 async function loadAll() {
   loading.value = true

@@ -237,7 +237,7 @@ export async function backfillUnmappedDnsLogs(
     ? await db.query<{ id: number; client_ip: string; queried_at: string }>(
         `SELECT id, client_ip, queried_at
          FROM nm_dns_logs
-         WHERE user_id IS NULL AND (client_ip = $1 OR client_ip = $2)
+         WHERE user_id IS NULL AND status = 'allowed' AND (client_ip = $1 OR client_ip = $2)
          ORDER BY queried_at DESC
          LIMIT $3`,
         [normIp, `${normIp}/32`, limit],
@@ -245,7 +245,7 @@ export async function backfillUnmappedDnsLogs(
     : await db.query<{ id: number; client_ip: string; queried_at: string }>(
         `SELECT id, client_ip, queried_at
          FROM nm_dns_logs
-         WHERE user_id IS NULL
+         WHERE user_id IS NULL AND status = 'allowed'
          ORDER BY queried_at DESC
          LIMIT $1`,
         [limit],
@@ -318,17 +318,6 @@ const DEMO_ALLOWED_DOMAINS = [
   'pajak.go.id',
 ]
 
-const DEMO_BLOCKED_DOMAINS = [
-  { domain: 'doubleclick.net', rule: '||doubleclick.net^' },
-  { domain: 'pagead2.googlesyndication.com', rule: '||googlesyndication.com^' },
-  { domain: 'ads.tiktok.com', rule: '||ads.tiktok.com^' },
-  { domain: 'analytics.tiktok.com', rule: '||analytics.tiktok.com^' },
-  { domain: 'graph.instagram.com', rule: '||graph.instagram.com^' },
-  { domain: 'tracking.example-ad.net', rule: '||example-ad.net^' },
-  { domain: 'telemetry.sdk.example', rule: '||telemetry.sdk.example^' },
-  { domain: 'slot-gacor.example', rule: '||slot-gacor.example^' },
-]
-
 export async function generateDemoDnsBurst(db: DbClient, count = 12): Promise<number> {
   const activeUsers = await db.query<{
     user_id: number
@@ -351,27 +340,8 @@ export async function generateDemoDnsBurst(db: DbClient, count = 12): Promise<nu
 
   for (let i = 0; i < count; i++) {
     const user = activeUsers[crypto.randomInt(0, activeUsers.length)]!
-    const isBlocked = crypto.randomInt(0, 100) < 22
     const queriedAt = new Date(now - crypto.randomInt(0, 25_000)).toISOString()
-
-    let domain: string
-    let status: 'allowed' | 'blocked'
-    let reason: string
-    let rule: string
-
-    if (isBlocked) {
-      const item = DEMO_BLOCKED_DOMAINS[crypto.randomInt(0, DEMO_BLOCKED_DOMAINS.length)]!
-      domain = item.domain
-      status = 'blocked'
-      reason = 'FilteredBlackList'
-      rule = item.rule
-    } else {
-      domain = DEMO_ALLOWED_DOMAINS[crypto.randomInt(0, DEMO_ALLOWED_DOMAINS.length)]!
-      status = 'allowed'
-      reason = 'NotFilteredNotFound'
-      rule = ''
-    }
-
+    const domain = DEMO_ALLOWED_DOMAINS[crypto.randomInt(0, DEMO_ALLOWED_DOMAINS.length)]!
     const queryType = crypto.randomInt(0, 10) < 7 ? 'A' : 'AAAA'
     const elapsedMs = Number((1.2 + Math.random() * 28).toFixed(2))
     const externalKey = sha256(`demo|${queriedAt}|${user.client_ip}|${domain}|${i}|${crypto.randomUUID()}`)
@@ -379,7 +349,7 @@ export async function generateDemoDnsBurst(db: DbClient, count = 12): Promise<nu
     const res = await db.execute(
       `INSERT INTO nm_dns_logs
         (external_key, queried_at, client_ip, user_id, username, role_id, vlan_id, domain, query_type, status, reason, rule, elapsed_ms)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'allowed', 'NotFilteredNotFound', '', $10)
        ON CONFLICT (external_key) DO NOTHING`,
       [
         externalKey,
@@ -391,9 +361,6 @@ export async function generateDemoDnsBurst(db: DbClient, count = 12): Promise<nu
         user.vlan_id,
         domain,
         queryType,
-        status,
-        reason,
-        rule,
         elapsedMs,
       ],
     )
@@ -490,7 +457,11 @@ export async function syncAdGuardQueryLogs(
       }
       const queryType = item.question?.type || 'A'
       const reason = item.reason || ''
-      const status: 'allowed' | 'blocked' = isBlockedReason(reason) ? 'blocked' : 'allowed'
+      if (isBlockedReason(reason)) {
+        skipped++
+        continue
+      }
+      const status: 'allowed' = 'allowed'
       const rule = item.rule || item.rules?.[0]?.text || ''
       const elapsedMs = Number(item.elapsedMs ?? 0)
       const externalKey = sha256(`${queriedAt}|${clientIp}|${domain}|${queryType}|${reason}`)

@@ -37,12 +37,12 @@ dashboardRoutes.get('/overview', async (c) => {
        WHERE acctstarttime >= $1 OR acctstoptime IS NULL`,
       [cutoff],
     ),
-    db.queryOne<{ total: number; blocked: number; unmapped: number }>(
+    db.queryOne<{ total: number; unique_domains: number }>(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked,
-              SUM(CASE WHEN user_id IS NULL THEN 1 ELSE 0 END) AS unmapped
-       FROM nm_dns_logs
-       WHERE queried_at >= $1`,
+              COUNT(DISTINCT l.domain) AS unique_domains
+       FROM nm_dns_logs l
+       INNER JOIN nm_users u ON u.id = l.user_id
+       WHERE l.queried_at >= $1 AND l.status = 'allowed'`,
       [cutoff],
     ),
     db.query<{ username: string; rx_bps: number; tx_bps: number; sampled_at: string }>(
@@ -77,8 +77,9 @@ dashboardRoutes.get('/overview', async (c) => {
     currentUploadBps,
     currentDownloadBps,
     totalDnsQueries: toNumber(dnsStats?.total, 0),
-    blockedDnsQueries: toNumber(dnsStats?.blocked, 0),
-    unmappedDnsQueries: toNumber(dnsStats?.unmapped, 0),
+    uniqueDnsDomains: toNumber(dnsStats?.unique_domains, 0),
+    blockedDnsQueries: 0,
+    unmappedDnsQueries: 0,
     adguardConnected: adguardStatus.connected,
     adguardVersion: adguardStatus.version || null,
     adguardError: adguardStatus.error || syncState.lastError || null,
@@ -189,13 +190,13 @@ dashboardRoutes.get('/vlan-traffic', async (c) => {
        GROUP BY u.role_id`,
       [cutoff],
     ),
-    db.query<{ role_id: number; total: number; blocked: number }>(
-      `SELECT role_id,
-              COUNT(*) AS total,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
-       FROM nm_dns_logs
-       WHERE role_id IS NOT NULL AND queried_at >= $1
-       GROUP BY role_id`,
+    db.query<{ role_id: number; total: number }>(
+      `SELECT l.role_id,
+              COUNT(*) AS total
+       FROM nm_dns_logs l
+       INNER JOIN nm_users u ON u.id = l.user_id
+       WHERE l.role_id IS NOT NULL AND l.status = 'allowed' AND l.queried_at >= $1
+       GROUP BY l.role_id`,
       [cutoff],
     ),
   ])
@@ -221,7 +222,7 @@ dashboardRoutes.get('/vlan-traffic', async (c) => {
       uploadBytes: toNumber(t?.up_bytes, 0),
       downloadBytes: toNumber(t?.down_bytes, 0),
       dnsQueries: toNumber(d?.total, 0),
-      blockedQueries: toNumber(d?.blocked, 0),
+      blockedQueries: 0,
     }
   })
 
@@ -369,12 +370,11 @@ dashboardRoutes.get('/top-users', async (c) => {
     [cutoff],
   )
 
-  const dnsRows = await db.query<{ user_id: number; total: number; blocked: number }>(
+  const dnsRows = await db.query<{ user_id: number; total: number }>(
     `SELECT user_id,
-            COUNT(*) AS total,
-            SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+            COUNT(*) AS total
      FROM nm_dns_logs
-     WHERE user_id IS NOT NULL AND queried_at >= $1
+     WHERE user_id IS NOT NULL AND status = 'allowed' AND queried_at >= $1
      GROUP BY user_id`,
     [cutoff],
   )
@@ -400,7 +400,7 @@ dashboardRoutes.get('/top-users', async (c) => {
       totalBytes: up + down,
       online: toNumber(u.online_count, 0) > 0,
       dnsQueries: toNumber(dns?.total, 0),
-      blockedQueries: toNumber(dns?.blocked, 0),
+      blockedQueries: 0,
     }
   })
 

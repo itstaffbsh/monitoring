@@ -265,10 +265,8 @@ userRoutes.get('/', async (c) => {
   if (rows.length > 0) {
     const userIds = rows.map((u) => u.id)
     const lowerEmails = Array.from(new Set(rows.map((u) => u.email.toLowerCase())))
-    const emailById = new Map(rows.map((u) => [u.id, u.email.toLowerCase()]))
     const idPlaceholders = userIds.map((_, idx) => `$${idx + 1}`).join(', ')
     const emailPlaceholders = lowerEmails.map((_, idx) => `$${idx + 1}`).join(', ')
-    const dnsEmailPlaceholders = lowerEmails.map((_, idx) => `$${userIds.length + idx + 1}`).join(', ')
 
     const [trafficRows, onlineRows, dnsRows] = await Promise.all([
       db.query<{ uname: string; up_bytes: number; down_bytes: number; last_seen: string | null }>(
@@ -291,15 +289,12 @@ userRoutes.get('/', async (c) => {
          GROUP BY LOWER(username)`,
         lowerEmails,
       ),
-      db.query<{ user_id: number | null; uname: string | null; total: number; blocked: number }>(
-        `SELECT user_id,
-                LOWER(username) AS uname,
-                COUNT(*) AS total,
-                SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+      db.query<{ user_id: number; total: number }>(
+        `SELECT user_id, COUNT(*) AS total
          FROM nm_dns_logs
-         WHERE user_id IN (${idPlaceholders}) OR LOWER(username) IN (${dnsEmailPlaceholders})
-         GROUP BY user_id, LOWER(username)`,
-        [...userIds, ...lowerEmails],
+         WHERE user_id IN (${idPlaceholders}) AND status = 'allowed'
+         GROUP BY user_id`,
+        userIds,
       ),
     ])
 
@@ -312,23 +307,15 @@ userRoutes.get('/', async (c) => {
       ? await lookupIpsByMacs(db, macsNeedingIp)
       : new Map<string, string>()
 
-    const dnsByEmail = new Map<string, { total: number; blocked: number }>()
-    for (const d of dnsRows) {
-      const targetEmail =
-        (d.user_id !== null && d.user_id !== undefined ? emailById.get(toNumber(d.user_id)) : undefined) ||
-        (d.uname || '')
-      if (!targetEmail) continue
-      const cur = dnsByEmail.get(targetEmail) || { total: 0, blocked: 0 }
-      cur.total += toNumber(d.total, 0)
-      cur.blocked += toNumber(d.blocked, 0)
-      dnsByEmail.set(targetEmail, cur)
-    }
+    const dnsByUserId = new Map<number, number>(
+      dnsRows.map((d) => [toNumber(d.user_id), toNumber(d.total, 0)]),
+    )
 
     for (const u of rows) {
       const lower = u.email.toLowerCase()
       const traffic = trafficMap.get(lower)
       const online = onlineMap.get(lower)
-      const dns = dnsByEmail.get(lower)
+      const dnsTotal = dnsByUserId.get(u.id) ?? 0
       const normMac = normalizeMac(online?.mac)
       const activeIp = normalizeIp(online?.framedip) || (normMac ? (dhcpIpMap.get(normMac) ?? null) : null)
 
@@ -355,8 +342,8 @@ userRoutes.get('/', async (c) => {
         totalUploadBytes: toNumber(traffic?.up_bytes, 0),
         totalDownloadBytes: toNumber(traffic?.down_bytes, 0),
         lastSeen: traffic?.last_seen || null,
-        dnsQueries: dns?.total ?? 0,
-        blockedQueries: dns?.blocked ?? 0,
+        dnsQueries: dnsTotal,
+        blockedQueries: 0,
       })
     }
   }
@@ -463,7 +450,6 @@ userRoutes.get('/:id/detail', async (c) => {
     dnsSummary,
     recentDns,
     topDomains,
-    topBlocked,
   ] = await Promise.all([
     db.queryOne<{ up_bytes: number; down_bytes: number; session_count: number }>(
       `SELECT COALESCE(SUM(acctinputoctets), 0) AS up_bytes,
@@ -509,39 +495,29 @@ userRoutes.get('/:id/detail', async (c) => {
        LIMIT 30`,
       [user.email],
     ),
-    db.queryOne<{ total: number; blocked: number }>(
+    db.queryOne<{ total: number; unique_domains: number }>(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+              COUNT(DISTINCT domain) AS unique_domains
        FROM nm_dns_logs
-       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3`,
-      [user.id, user.email, cutoff],
+       WHERE user_id = $1 AND status = 'allowed' AND queried_at >= $2`,
+      [user.id, cutoff],
     ),
     db.query(
-      `SELECT id, queried_at, client_ip, domain, query_type, status, reason, rule, elapsed_ms
+      `SELECT id, queried_at, client_ip, domain, query_type, elapsed_ms
        FROM nm_dns_logs
-       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3
+       WHERE user_id = $1 AND status = 'allowed' AND queried_at >= $2
        ORDER BY queried_at DESC
-       LIMIT 80`,
-      [user.id, user.email, cutoff],
+       LIMIT 100`,
+      [user.id, cutoff],
     ),
-    db.query<{ domain: string; hits: number; blocked_hits: number }>(
-      `SELECT domain, COUNT(*) AS hits,
-              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked_hits
+    db.query<{ domain: string; hits: number }>(
+      `SELECT domain, COUNT(*) AS hits
        FROM nm_dns_logs
-       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3 AND status = 'allowed'
+       WHERE user_id = $1 AND status = 'allowed' AND queried_at >= $2
        GROUP BY domain
        ORDER BY hits DESC
-       LIMIT 10`,
-      [user.id, user.email, cutoff],
-    ),
-    db.query<{ domain: string; hits: number; rule: string }>(
-      `SELECT domain, COUNT(*) AS hits, MAX(rule) AS rule
-       FROM nm_dns_logs
-       WHERE (user_id = $1 OR LOWER(username) = LOWER($2)) AND queried_at >= $3 AND status = 'blocked'
-       GROUP BY domain
-       ORDER BY hits DESC
-       LIMIT 10`,
-      [user.id, user.email, cutoff],
+       LIMIT 12`,
+      [user.id, cutoff],
     ),
   ])
 
@@ -582,7 +558,8 @@ userRoutes.get('/:id/detail', async (c) => {
       currentUploadBps: toNumber(latestBw?.rx_bps, 0),
       currentDownloadBps: toNumber(latestBw?.tx_bps, 0),
       totalDnsQueries: toNumber(dnsSummary?.total, 0),
-      blockedDnsQueries: toNumber(dnsSummary?.blocked, 0),
+      uniqueDnsDomains: toNumber(dnsSummary?.unique_domains, 0),
+      blockedDnsQueries: 0,
     },
     bandwidthSeries: bwSeries.map((b) => ({
       timestamp: b.sampled_at,
@@ -596,13 +573,8 @@ userRoutes.get('/:id/detail', async (c) => {
     topDomains: topDomains.map((d) => ({
       domain: d.domain,
       hits: toNumber(d.hits, 0),
-      blockedHits: toNumber(d.blocked_hits, 0),
     })),
-    topBlocked: topBlocked.map((d) => ({
-      domain: d.domain,
-      hits: toNumber(d.hits, 0),
-      rule: d.rule,
-    })),
+    topBlocked: [],
   })
 })
 

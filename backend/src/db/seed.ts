@@ -72,17 +72,6 @@ const ALLOWED_BY_ROLE: Record<string, string[]> = {
   guest: ['youtube.com', 'google.com', 'speedtest.net', 'instagram.com', 'tiktok.com', 'whatsapp.net', 'tokopedia.com'],
 }
 
-const BLOCKED_DOMAINS = [
-  { domain: 'doubleclick.net', rule: '||doubleclick.net^' },
-  { domain: 'pagead2.googlesyndication.com', rule: '||googlesyndication.com^' },
-  { domain: 'ads.tiktok.com', rule: '||ads.tiktok.com^' },
-  { domain: 'analytics.tiktok.com', rule: '||analytics.tiktok.com^' },
-  { domain: 'graph.instagram.com', rule: '||graph.instagram.com^' },
-  { domain: 'adservice.google.com', rule: '||adservice.google.com^' },
-  { domain: 'tracking.example-ad.net', rule: '||example-ad.net^' },
-  { domain: 'slot-online-promo.example', rule: '||slot-online-promo.example^' },
-]
-
 export async function seedDatabase(db: DbClient): Promise<void> {
   const now = new Date().toISOString()
 
@@ -340,35 +329,17 @@ export async function seedDatabase(db: DbClient): Promise<void> {
     }
   }
 
-  // ~260 log DNS AdGuard terkorelasi dengan user & VLAN
+  // ~260 log DNS AdGuard terkorelasi dengan user & VLAN (hanya akses yang diizinkan)
   for (let i = 0; i < 260; i++) {
     const u = seededUsers[crypto.randomInt(0, seededUsers.length)]!
-    const isBlocked = crypto.randomInt(0, 100) < 24
     const queriedAt = new Date(nowMs - crypto.randomInt(30, 23 * 3600) * 1000).toISOString()
-
-    let domain: string
-    let status: 'allowed' | 'blocked'
-    let reason: string
-    let rule: string
-
-    if (isBlocked) {
-      const b = BLOCKED_DOMAINS[crypto.randomInt(0, BLOCKED_DOMAINS.length)]!
-      domain = b.domain
-      status = 'blocked'
-      reason = 'FilteredBlackList'
-      rule = b.rule
-    } else {
-      const pool = ALLOWED_BY_ROLE[u.roleSlug] ?? ALLOWED_BY_ROLE.bod!
-      domain = pool[crypto.randomInt(0, pool.length)]!
-      status = 'allowed'
-      reason = 'NotFilteredNotFound'
-      rule = ''
-    }
+    const pool = ALLOWED_BY_ROLE[u.roleSlug] ?? ALLOWED_BY_ROLE.bod!
+    const domain = pool[crypto.randomInt(0, pool.length)]!
 
     await db.execute(
       `INSERT INTO nm_dns_logs
         (external_key, queried_at, client_ip, user_id, username, role_id, vlan_id, domain, query_type, status, reason, rule, elapsed_ms)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'allowed', 'NotFilteredNotFound', '', $10)
        ON CONFLICT (external_key) DO NOTHING`,
       [
         sha256(`seed-dns-${i}-${queriedAt}-${u.ip}-${domain}`),
@@ -380,9 +351,6 @@ export async function seedDatabase(db: DbClient): Promise<void> {
         u.vlanId,
         domain,
         crypto.randomInt(0, 10) < 7 ? 'A' : 'AAAA',
-        status,
-        reason,
-        rule,
         Number((1.1 + Math.random() * 24).toFixed(2)),
       ],
     )

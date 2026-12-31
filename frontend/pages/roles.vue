@@ -125,36 +125,23 @@
           </div>
 
           <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div class="mb-2 flex items-center justify-between gap-2">
-              <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                Pemetaan Otomatis ke FreeRADIUS &amp; MikroTik
-              </p>
-              <span
-                class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                :class="useCustomAdvanced ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'"
-              >
-                {{ useCustomAdvanced ? 'Override Manual' : 'Otomatis' }}
-              </span>
-            </div>
+            <p class="mb-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              Pemetaan Otomatis ke FreeRADIUS &amp; MikroTik
+            </p>
             <div class="flex flex-wrap gap-1.5">
               <span class="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700">
-                <span class="text-slate-400">Nama VLAN:</span> {{ effectiveVlanName }}
+                <span class="text-slate-400">Nama VLAN:</span> {{ autoVlanName }}
               </span>
               <span class="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700">
-                <span class="text-slate-400">IP Pool:</span> {{ effectiveIpPool || 'default Hotspot' }}
+                <span class="text-slate-400">IP Pool:</span> {{ autoIpPool }}
               </span>
               <span class="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-[11px] text-slate-700">
-                <span class="text-slate-400">Address-List:</span> {{ effectiveAddressList }}
+                <span class="text-slate-400">Address-List:</span> {{ autoAddressList }}
               </span>
             </div>
             <p class="mt-2 text-[11px] text-slate-500">
-              <template v-if="useCustomAdvanced && form.disable_ip_pool">
-                Nilai di atas mengikuti mode manual tanpa IP Pool (<code class="font-mono-num">172.16.50.0/24</code> default Hotspot).
-              </template>
-              <template v-else>
-                Otomatis diturunkan dari <strong>VLAN ID</strong> &amp; <strong>Slug</strong>. Pastikan <code class="font-mono-num">/ip/pool</code>
-                <strong class="font-mono-num">{{ effectiveIpPool }}</strong> &amp; gateway sekunder <code class="font-mono-num">.1/24</code> sudah dibuat di <code class="font-mono-num">vlan50-access</code> RB3011.
-              </template>
+              Otomatis diturunkan dari <strong>VLAN ID</strong> &amp; <strong>Slug</strong>. Pastikan <code class="font-mono-num">/ip/pool</code>
+              <strong class="font-mono-num">{{ autoIpPool }}</strong> &amp; gateway sekunder <code class="font-mono-num">.1/24</code> sudah dibuat di <code class="font-mono-num">vlan50-access</code> RB3011.
             </p>
           </div>
 
@@ -182,77 +169,6 @@
             <input v-model="form.description" type="text" class="input-field" placeholder="Keterangan peruntukan VLAN..." />
           </div>
 
-          <div class="rounded-xl border border-slate-200 bg-white">
-            <button
-              type="button"
-              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              @click="showAdvanced = !showAdvanced"
-            >
-              <span>Pengaturan Lanjutan (Opsional)</span>
-              <ChevronDown
-                class="h-4 w-4 text-slate-400 transition-transform"
-                :class="showAdvanced ? 'rotate-180' : ''"
-              />
-            </button>
-
-            <div v-if="showAdvanced" class="space-y-3 border-t border-slate-100 p-4">
-              <div
-                v-if="hasExistingMismatch"
-                class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900"
-              >
-                Role ini memiliki nama Pool / Address-List berbeda dari pola otomatis <code class="font-mono-num">pool-vlan&lt;ID&gt;</code> / <code class="font-mono-num">vlan-&lt;slug&gt;</code>.
-                Override manual diaktifkan otomatis agar pemetaan RB3011 tidak berubah. Ubah <strong>VLAN ID</strong> agar sesuai pool lalu matikan override jika ingin kembali ke mode otomatis.
-              </div>
-
-              <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
-                <input
-                  v-model="useCustomAdvanced"
-                  type="checkbox"
-                  class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                  @change="onToggleCustomAdvanced"
-                />
-                Override manual Nama VLAN / IP Pool / Address-List
-              </label>
-
-              <div v-if="useCustomAdvanced" class="space-y-3">
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div>
-                    <label class="label-text">Nama VLAN</label>
-                    <input v-model="form.vlan_name" type="text" class="input-field font-mono-num" :placeholder="autoVlanName" />
-                  </div>
-                  <div>
-                    <label class="label-text">MikroTik Address-List</label>
-                    <input v-model="form.mikrotik_address_list" type="text" class="input-field font-mono-num" :placeholder="autoAddressList" />
-                  </div>
-                  <div>
-                    <label class="label-text">MikroTik IP Pool</label>
-                    <input
-                      v-model="form.mikrotik_ip_pool"
-                      type="text"
-                      class="input-field font-mono-num disabled:bg-slate-100 disabled:text-slate-400"
-                      :disabled="form.disable_ip_pool"
-                      :placeholder="autoIpPool"
-                    />
-                  </div>
-                </div>
-
-                <label class="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-                  <input
-                    v-model="form.disable_ip_pool"
-                    type="checkbox"
-                    class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  Tanpa IP Pool (pakai subnet utama Hotspot <code class="font-mono-num">172.16.50.0/24</code>)
-                </label>
-              </div>
-
-              <div>
-                <label class="label-text">Subnet CIDR (Catatan UI, opsional)</label>
-                <input v-model="form.subnet_cidr" type="text" class="input-field font-mono-num" placeholder="10.50.40.0/24" />
-              </div>
-            </div>
-          </div>
-
           <p v-if="errorMsg" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{{ errorMsg }}</p>
 
           <div class="flex justify-end gap-2 pt-2">
@@ -268,7 +184,7 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronDown, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
+import { Pencil, Plus, Trash2, X } from 'lucide-vue-next'
 
 const { request } = useApi()
 const roles = ref<any[]>([])
@@ -277,21 +193,14 @@ const editing = ref<any>(null)
 const saving = ref(false)
 const errorMsg = ref('')
 const slugManuallyEdited = ref(false)
-const showAdvanced = ref(false)
-const useCustomAdvanced = ref(false)
-const hasExistingMismatch = ref(false)
 
 const form = reactive({
   name: '',
   slug: '',
   vlan_id: 40,
-  vlan_name: '',
   subnet_cidr: '',
   rate_limit_up: '20M',
   rate_limit_down: '50M',
-  mikrotik_address_list: '',
-  mikrotik_ip_pool: '',
-  disable_ip_pool: false,
   interim_interval: 60,
   session_timeout: 0,
   color: '#6366f1',
@@ -302,17 +211,6 @@ const normalizedSlug = computed(() => (form.slug || '').trim().toLowerCase() || 
 const autoVlanName = computed(() => `VLAN${form.vlan_id || '?'}-${normalizedSlug.value.toUpperCase()}`)
 const autoIpPool = computed(() => `pool-vlan${form.vlan_id || '?'}`)
 const autoAddressList = computed(() => `vlan-${normalizedSlug.value}`)
-
-const effectiveVlanName = computed(() =>
-  useCustomAdvanced.value ? (form.vlan_name.trim() || autoVlanName.value) : autoVlanName.value,
-)
-const effectiveIpPool = computed(() => {
-  if (useCustomAdvanced.value && form.disable_ip_pool) return ''
-  return useCustomAdvanced.value ? (form.mikrotik_ip_pool.trim() || autoIpPool.value) : autoIpPool.value
-})
-const effectiveAddressList = computed(() =>
-  useCustomAdvanced.value ? (form.mikrotik_address_list.trim() || autoAddressList.value) : autoAddressList.value,
-)
 
 watch(
   () => form.name,
@@ -326,16 +224,6 @@ watch(
   },
 )
 
-function onToggleCustomAdvanced() {
-  if (useCustomAdvanced.value) {
-    if (!form.vlan_name.trim()) form.vlan_name = autoVlanName.value
-    if (!form.mikrotik_address_list.trim()) form.mikrotik_address_list = autoAddressList.value
-    if (!form.disable_ip_pool && !form.mikrotik_ip_pool.trim()) form.mikrotik_ip_pool = autoIpPool.value
-  } else {
-    form.disable_ip_pool = false
-  }
-}
-
 async function loadRoles() {
   const res = await request('/api/roles')
   roles.value = res.roles || []
@@ -345,20 +233,13 @@ function openCreate() {
   editing.value = null
   errorMsg.value = ''
   slugManuallyEdited.value = false
-  showAdvanced.value = false
-  useCustomAdvanced.value = false
-  hasExistingMismatch.value = false
   Object.assign(form, {
     name: '',
     slug: '',
     vlan_id: 40,
-    vlan_name: '',
     subnet_cidr: '',
     rate_limit_up: '20M',
     rate_limit_down: '50M',
-    mikrotik_address_list: '',
-    mikrotik_ip_pool: '',
-    disable_ip_pool: false,
     interim_interval: 60,
     session_timeout: 0,
     color: '#8b5cf6',
@@ -371,28 +252,13 @@ function openEdit(r: any) {
   editing.value = r
   errorMsg.value = ''
   slugManuallyEdited.value = true
-  const expectedVlanName = `VLAN${r.vlan_id}-${String(r.slug || '').toUpperCase()}`
-  const expectedPool = `pool-vlan${r.vlan_id}`
-  const expectedAddrList = `vlan-${r.slug}`
-  const isNoPool = !(r.mikrotik_ip_pool || '').trim()
-  const isCustomPool = Boolean(r.mikrotik_ip_pool) && r.mikrotik_ip_pool !== expectedPool
-  const isCustomAddr = Boolean(r.mikrotik_address_list) && r.mikrotik_address_list !== expectedAddrList
-  const isCustomVlanName = Boolean(r.vlan_name) && r.vlan_name !== expectedVlanName
-  const custom = isNoPool || isCustomPool || isCustomAddr || isCustomVlanName
-  useCustomAdvanced.value = custom
-  showAdvanced.value = custom
-  hasExistingMismatch.value = isCustomPool || isCustomAddr
   Object.assign(form, {
     name: r.name,
     slug: r.slug,
     vlan_id: r.vlan_id,
-    vlan_name: r.vlan_name || '',
     subnet_cidr: r.subnet_cidr || '',
     rate_limit_up: r.rate_limit_up || '',
     rate_limit_down: r.rate_limit_down || '',
-    mikrotik_address_list: r.mikrotik_address_list || '',
-    mikrotik_ip_pool: r.mikrotik_ip_pool || '',
-    disable_ip_pool: isNoPool,
     interim_interval: r.interim_interval || 60,
     session_timeout: r.session_timeout || 0,
     color: r.color || '#6366f1',
@@ -405,19 +271,13 @@ async function submitRole() {
   errorMsg.value = ''
   saving.value = true
   try {
-    const payload = useCustomAdvanced.value
-      ? {
-          ...form,
-          mikrotik_ip_pool: form.disable_ip_pool ? '' : form.mikrotik_ip_pool,
-          disable_ip_pool: form.disable_ip_pool,
-        }
-      : {
-          ...form,
-          vlan_name: '',
-          mikrotik_address_list: '',
-          mikrotik_ip_pool: '',
-          disable_ip_pool: false,
-        }
+    const payload = {
+      ...form,
+      vlan_name: '',
+      mikrotik_address_list: '',
+      mikrotik_ip_pool: '',
+      disable_ip_pool: false,
+    }
     if (editing.value) {
       await request(`/api/roles/${editing.value.id}`, { method: 'PUT', body: payload })
     } else {

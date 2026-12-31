@@ -2,16 +2,16 @@
   <div class="space-y-5">
     <!-- Top Summary -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      <StatCard title="Total Query DNS (24 Jam)" :value="summary?.totalQueries ?? 0" tone="indigo">
+      <StatCard title="Total Akses DNS User (24 Jam)" :value="summary?.totalQueries ?? 0" tone="indigo">
         <template #icon><Globe class="h-5 w-5" /></template>
       </StatCard>
       <StatCard
-        title="Query Diblokir AdGuard"
-        :value="summary?.blockedQueries ?? 0"
-        :subtitle="`${summary?.blockedPercent ?? 0}% dari total traffic DNS`"
-        tone="rose"
+        title="Domain Unik Diakses (24 Jam)"
+        :value="summary?.uniqueDomains ?? 0"
+        :subtitle="`${summary?.topUsers?.length ?? 0} user aktif mengakses DNS`"
+        tone="sky"
       >
-        <template #icon><ShieldAlert class="h-5 w-5" /></template>
+        <template #icon><Users class="h-5 w-5" /></template>
       </StatCard>
       <StatCard
         title="Top Domain Diakses"
@@ -45,11 +45,6 @@
             {{ r.name }} (VLAN {{ r.vlan_id }})
           </option>
         </select>
-        <select v-model="filterStatus" class="input-field w-36" @change="loadLogs(1)">
-          <option value="">Semua Status</option>
-          <option value="allowed">Allowed</option>
-          <option value="blocked">Blocked</option>
-        </select>
         <button class="btn-secondary" @click="loadLogs(1)">Filter</button>
       </div>
 
@@ -73,17 +68,6 @@
       <NuxtLink to="/settings" class="font-semibold underline hover:text-rose-950">Pengaturan AdGuard</NuxtLink>
     </div>
 
-    <div
-      v-if="summary && summary.unmappedQueries > 0"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"
-    >
-      <span>
-        <strong>{{ summary.unmappedQueries }} query DNS belum terpetakan ke user.</strong>
-        Pastikan redirect DNS Hotspot di RB3011 memakai chain <code class="font-mono-num">pre-hotspot</code> tanpa masquerade internal.
-      </span>
-      <NuxtLink to="/settings" class="font-semibold underline hover:text-amber-950">Buka Pengaturan</NuxtLink>
-    </div>
-
     <p v-if="syncMessage" class="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-800">
       {{ syncMessage }}
     </p>
@@ -99,8 +83,6 @@
               <th class="px-4 py-3">VLAN</th>
               <th class="px-4 py-3">Domain Diakses</th>
               <th class="px-4 py-3">Tipe</th>
-              <th class="px-4 py-3">Status</th>
-              <th class="px-4 py-3">Rule / Alasan</th>
               <th class="px-4 py-3 text-right">Latency</th>
             </tr>
           </thead>
@@ -108,10 +90,9 @@
             <tr v-for="l in logs" :key="l.id" class="hover:bg-slate-50">
               <td class="whitespace-nowrap px-4 py-2.5 font-mono-num text-slate-500">{{ formatDateTime(l.queried_at) }}</td>
               <td class="px-4 py-2.5">
-                <NuxtLink v-if="l.user_id" :to="`/users/${l.user_id}`" class="font-semibold text-slate-900 hover:text-indigo-600">
+                <NuxtLink :to="`/users/${l.user_id}`" class="font-semibold text-slate-900 hover:text-indigo-600">
                   {{ l.full_name || l.username }}
                 </NuxtLink>
-                <span v-else class="text-slate-400">Tidak terpetakan</span>
                 <p class="font-mono-num text-[11px] text-slate-400">{{ l.client_ip }}</p>
               </td>
               <td class="px-4 py-2.5">
@@ -120,22 +101,11 @@
               </td>
               <td class="px-4 py-2.5 font-mono-num font-medium text-slate-900">{{ l.domain }}</td>
               <td class="px-4 py-2.5 font-mono-num text-slate-500">{{ l.query_type }}</td>
-              <td class="px-4 py-2.5">
-                <span
-                  :class="[
-                    'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase',
-                    l.status === 'blocked' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700',
-                  ]"
-                >
-                  {{ l.status }}
-                </span>
-              </td>
-              <td class="px-4 py-2.5 font-mono-num text-slate-400">{{ l.rule || l.reason || '-' }}</td>
               <td class="px-4 py-2.5 text-right font-mono-num text-slate-500">{{ Number(l.elapsed_ms || 0).toFixed(1) }} ms</td>
             </tr>
             <tr v-if="!loading && logs.length === 0">
-              <td colspan="8" class="px-4 py-10 text-center text-sm text-slate-400">
-                Belum ada log DNS yang cocok.
+              <td colspan="6" class="px-4 py-10 text-center text-sm text-slate-400">
+                Belum ada log DNS user yang cocok.
               </td>
             </tr>
           </tbody>
@@ -151,33 +121,43 @@
       </div>
     </div>
 
-    <!-- Top Domains & Top Blocked Panels -->
+    <!-- Top Domains & Top Active Users Panels -->
     <div v-if="summary" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <div class="card p-5">
-        <h3 class="mb-3 text-sm font-bold text-slate-900">Top 10 Domain Diizinkan</h3>
-        <div class="space-y-2">
+        <h3 class="mb-3 text-sm font-bold text-slate-900">Top 10 Domain Diakses</h3>
+        <div v-if="summary.topAllowed?.length" class="space-y-2">
           <div v-for="d in summary.topAllowed" :key="d.domain" class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
-            <span class="font-mono-num text-slate-800">{{ d.domain }}</span>
-            <span class="font-mono-num font-bold text-emerald-700">{{ d.hits }}</span>
+            <span class="truncate font-mono-num text-slate-800">{{ d.domain }}</span>
+            <span class="ml-2 shrink-0 font-mono-num font-bold text-emerald-700">{{ d.hits }}</span>
           </div>
         </div>
+        <p v-else class="py-4 text-center text-xs text-slate-400">Belum ada domain diakses user pada rentang ini.</p>
       </div>
 
       <div class="card p-5">
-        <h3 class="mb-3 text-sm font-bold text-slate-900">Top 10 Domain Diblokir</h3>
-        <div class="space-y-2">
-          <div v-for="d in summary.topBlocked" :key="d.domain" class="flex items-center justify-between rounded-lg bg-rose-50/70 px-3 py-2 text-xs">
-            <span class="font-mono-num text-rose-900">{{ d.domain }}</span>
-            <span class="font-mono-num font-bold text-rose-700">{{ d.hits }}</span>
-          </div>
+        <h3 class="mb-3 text-sm font-bold text-slate-900">Top 10 User Aktif Akses DNS</h3>
+        <div v-if="summary.topUsers?.length" class="space-y-2">
+          <NuxtLink
+            v-for="u in summary.topUsers"
+            :key="u.userId"
+            :to="`/users/${u.userId}`"
+            class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs hover:bg-indigo-50/70"
+          >
+            <div class="min-w-0">
+              <p class="truncate font-semibold text-slate-800">{{ u.fullName || u.username }}</p>
+              <p v-if="u.fullName && u.username && u.fullName !== u.username" class="truncate font-mono-num text-[10px] text-slate-400">{{ u.username }}</p>
+            </div>
+            <span class="ml-2 shrink-0 font-mono-num font-bold text-indigo-700">{{ u.hits }}x</span>
+          </NuxtLink>
         </div>
+        <p v-else class="py-4 text-center text-xs text-slate-400">Belum ada aktivitas DNS user pada rentang ini.</p>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Download, Globe, RefreshCw, ShieldAlert, TrendingUp } from 'lucide-vue-next'
+import { Download, Globe, RefreshCw, TrendingUp, Users } from 'lucide-vue-next'
 
 const { request, downloadFile } = useApi()
 const { formatDateTime } = useFormat()
@@ -193,7 +173,6 @@ const syncMessage = ref('')
 const filterDomain = ref('')
 const filterUserId = ref('')
 const filterRoleId = ref('')
-const filterStatus = ref('')
 const page = ref(1)
 const total = ref(0)
 const totalPages = ref(1)
@@ -217,7 +196,6 @@ async function loadLogs(targetPage = 1) {
           domain: filterDomain.value,
           userId: filterUserId.value,
           roleId: filterRoleId.value,
-          status: filterStatus.value,
           page: targetPage,
           limit: 40,
         },
@@ -260,7 +238,6 @@ async function exportCsv() {
       domain: filterDomain.value,
       userId: filterUserId.value,
       roleId: filterRoleId.value,
-      status: filterStatus.value,
       format: 'csv',
     },
     `netmonitor-dns-logs-${new Date().toISOString().slice(0, 10)}.csv`,
