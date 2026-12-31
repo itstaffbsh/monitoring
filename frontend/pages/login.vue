@@ -47,11 +47,6 @@
           {{ loading ? 'Memverifikasi...' : 'Masuk Dashboard IT' }}
         </button>
       </form>
-
-      <div class="mt-6 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs text-slate-400">
-        <p class="font-semibold text-slate-300">Default Akun Awal (ubah di .env & Pengaturan):</p>
-        <p class="mt-1 font-mono-num">admin@company.local / Admin@NetMonitor2026!</p>
-      </div>
     </div>
   </div>
 </template>
@@ -62,7 +57,7 @@ import { LogIn, ShieldCheck } from 'lucide-vue-next'
 definePageMeta({ layout: 'auth' })
 
 const { login } = useAuth()
-const email = ref('admin@company.local')
+const email = ref('')
 const password = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
