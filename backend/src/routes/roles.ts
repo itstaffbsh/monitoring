@@ -30,7 +30,15 @@ const roleSchema = z.object({
   session_timeout: z.coerce.number().int().min(0).max(604800).optional().default(0),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#6366f1'),
   description: z.string().trim().max(300).optional().default(''),
+  disable_ip_pool: z.boolean().optional().default(false),
 })
+
+function resolveRoleNetworkFields(d: z.infer<typeof roleSchema>) {
+  const vlanName = d.vlan_name || `VLAN${d.vlan_id}-${d.slug.toUpperCase()}`
+  const addressList = d.mikrotik_address_list || `vlan-${d.slug}`
+  const ipPool = d.disable_ip_pool ? '' : (d.mikrotik_ip_pool || `pool-vlan${d.vlan_id}`)
+  return { vlanName, addressList, ipPool }
+}
 
 export const roleRoutes = new Hono<{ Variables: AppVariables }>()
 
@@ -79,7 +87,7 @@ roleRoutes.post('/', async (c) => {
   }
 
   const now = new Date().toISOString()
-  const vlanName = d.vlan_name || `VLAN${d.vlan_id}-${d.slug.toUpperCase()}`
+  const { vlanName, addressList, ipPool } = resolveRoleNetworkFields(d)
 
   const createdId = await db.transaction(async (tx) => {
     const id = await insertReturningId(
@@ -95,8 +103,8 @@ roleRoutes.post('/', async (c) => {
         d.subnet_cidr,
         d.rate_limit_up,
         d.rate_limit_down,
-        d.mikrotik_address_list,
-        d.mikrotik_ip_pool,
+        addressList,
+        ipPool,
         d.interim_interval,
         d.session_timeout,
         d.color,
@@ -104,7 +112,11 @@ roleRoutes.post('/', async (c) => {
         now,
       ],
     )
-    await syncRoleToRadius(tx, d)
+    await syncRoleToRadius(tx, {
+      ...d,
+      mikrotik_address_list: addressList,
+      mikrotik_ip_pool: ipPool,
+    })
     return id
   })
 
@@ -142,7 +154,7 @@ roleRoutes.put('/:id', async (c) => {
   }
 
   const now = new Date().toISOString()
-  const vlanName = d.vlan_name || `VLAN${d.vlan_id}-${d.slug.toUpperCase()}`
+  const { vlanName, addressList, ipPool } = resolveRoleNetworkFields(d)
 
   await db.transaction(async (tx) => {
     await tx.execute(
@@ -160,8 +172,8 @@ roleRoutes.put('/:id', async (c) => {
         d.subnet_cidr,
         d.rate_limit_up,
         d.rate_limit_down,
-        d.mikrotik_address_list,
-        d.mikrotik_ip_pool,
+        addressList,
+        ipPool,
         d.interim_interval,
         d.session_timeout,
         d.color,
@@ -170,7 +182,15 @@ roleRoutes.put('/:id', async (c) => {
         id,
       ],
     )
-    await syncRoleToRadius(tx, d, existing.slug)
+    await syncRoleToRadius(
+      tx,
+      {
+        ...d,
+        mikrotik_address_list: addressList,
+        mikrotik_ip_pool: ipPool,
+      },
+      existing.slug,
+    )
   })
 
   const updated = await db.queryOne<RoleRow>('SELECT * FROM nm_roles WHERE id = $1', [id])
